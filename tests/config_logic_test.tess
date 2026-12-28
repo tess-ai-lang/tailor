@@ -27,6 +27,22 @@ test "normalize server url" {
     assert(config::normalize_server_url(&local) == local, "local url should be unchanged");
 }
 
+test "format service url" {
+    let plain = "https://tailor.tessc.org";
+    let actual = config::format_service_url(&plain);
+    assert(actual == plain, "plain service url mismatch");
+    let trailing = "  https://tailor.tessc.org/  ";
+    let normalized = config::format_service_url(&trailing);
+    assert(normalized == plain, "service url should be normalized");
+    let local = "http://127.0.0.1:8080";
+    let local_output = config::format_service_url(&local);
+    assert(local_output == local, "local service url mismatch");
+    let empty = "";
+    let default_url = "https://tailor.tessc.org";
+    let fallback = config::format_service_url(&empty);
+    assert(fallback == default_url, "empty service url should fall back to default");
+}
+
 test "normalize empty server url falls back to default" {
     let empty = "";
     let default_url = "https://tailor.tessc.org";
@@ -35,4 +51,37 @@ test "normalize empty server url falls back to default" {
     assert(config::normalize_server_url(&blanks) == default_url, "blank should fall back to default");
     let slashes = "///";
     assert(config::normalize_server_url(&slashes) == default_url, "slash-only should fall back to default");
+}
+
+test "valid server url" {
+    let https_url = "https://tailor.tessc.org";
+    assert(config::is_valid_server_url(&https_url), "https url should be valid");
+    let http_local = "http://127.0.0.1:8080";
+    assert(config::is_valid_server_url(&http_local), "http url should be valid");
+    let padded = "  http://127.0.0.1:8080/  ";
+    assert(config::is_valid_server_url(&padded), "padded url should be valid");
+}
+
+test "invalid server url" {
+    let empty = "";
+    assert(!config::is_valid_server_url(&empty), "empty url should be invalid");
+    let blanks = "   ";
+    assert(!config::is_valid_server_url(&blanks), "blank should be invalid");
+    let no_scheme = "tailor.tessc.org";
+    assert(!config::is_valid_server_url(&no_scheme), "url without scheme should be invalid");
+    let wrong_scheme = "ftp://tailor.tessc.org";
+    assert(!config::is_valid_server_url(&wrong_scheme), "ftp url should be invalid");
+    let scheme_only = "https://";
+    assert(!config::is_valid_server_url(&scheme_only), "scheme-only url should be invalid");
+}
+
+test "setting text with server" {
+    let server = "http://127.0.0.1:18080";
+    let actual = config::setting_text_with_server(&server);
+    let expected = "{\n  \"server_url\": \"http://127.0.0.1:18080\"\n}\n";
+    assert(actual == expected, "setting text with server mismatch");
+    let tricky = "http://host/a\"b\\c";
+    let escaped = config::setting_text_with_server(&tricky);
+    let expected_escaped = "{\n  \"server_url\": \"http://host/a\\\"b\\\\c\"\n}\n";
+    assert(escaped == expected_escaped, "escaped setting text mismatch");
 }

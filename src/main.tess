@@ -1,9 +1,12 @@
 // Tailor CLI 入口
 //
-// 当前仅实现 `tailor search <关键词>` 子命令：
+// 当前实现 `tailor search <关键词>`、`tailor service get` 与
+// `tailor service set <server_url>` 子命令：
 // - 启动时自动确保 ~/.tailor/setting.json 存在（默认填充 server_url）；
 // - 从配置读取服务端地址（缺失或非法时回退默认 https://tailor.tessc.org）；
-// - 纯文本输出表头与每个包的 name / latest / version_count / description；
+// - `service get` 输出当前服务地址一行（已归一化）；
+// - `service set` 校验 http/https 前缀、归一化后更新配置并输出归一化地址一行；
+// - `search` 纯文本输出表头与每个包的 name / latest / version_count / description；
 // - 无匹配输出 no packages found；参数、网络或服务端错误时向 stderr 输出说明并返回 err。
 
 import std::cli;
@@ -92,6 +95,48 @@ fn load_server_url(home: &String) -> String {
             return default_url;
         }
     }
+}
+
+fn save_server_url(home: &String, normalized: &String) -> Result<Unit, Error> {
+    let file = config::setting_path(home);
+    let url = normalized.to_string();
+    let fallback_text = config::setting_text_with_server(&url);
+    var content = fallback_text;
+    if (fs::exists(file)) {
+        let read_result = fs::read_text(file);
+        match (read_result) {
+            case ok(existing) => {
+                let text = existing.to_string();
+                let quoted = tess_json::json_quote(&url)?;
+                let pointer = "/server_url";
+                let set_result = tess_json::json_pointer_set(&text, &pointer, &quoted);
+                match (set_result) {
+                    case ok(updated) => {
+                        let indent = 2;
+                        let pretty_result = tess_json::json_pretty(&updated, indent);
+                        match (pretty_result) {
+                            case ok(pretty) => {
+                                let trimmed = pretty.trim();
+                                let newline = "\n";
+                                content = trimmed + newline;
+                            }
+                            case err(_) => {
+                                content = fallback_text;
+                            }
+                        }
+                    }
+                    case err(_) => {
+                        content = fallback_text;
+                    }
+                }
+            }
+            case err(_) => {
+                content = fallback_text;
+            }
+        }
+    }
+    fs::write_text(file, content);
+    return ok(());
 }
 
 fn report_usage_error(message: &String) -> Result<Unit, Error> {
@@ -190,20 +235,57 @@ fn main() -> Result<Unit, Error> {
         return report_usage_error(&message);
     }
     let command = args[1].to_string();
-    let expected = "search";
-    if (command != expected) {
-        let message = "unknown command";
+    let search_command = "search";
+    let service_command = "service";
+    if (command == search_command) {
+        if (args.len() != 3) {
+            let message = "invalid arguments";
+            return report_usage_error(&message);
+        }
+        let keyword = args[2].to_string();
+        if (!search::is_valid_keyword(&keyword)) {
+            let message = "keyword must not be empty";
+            return report_usage_error(&message);
+        }
+        let server = load_server_url(&home);
+        return run_search(&server, &keyword);
+    }
+    if (command == service_command) {
+        if (args.len() < 3) {
+            let message = "invalid arguments";
+            return report_usage_error(&message);
+        }
+        let action = args[2].to_string();
+        let get_action = "get";
+        let set_action = "set";
+        if (action == get_action) {
+            if (args.len() != 3) {
+                let message = "invalid arguments";
+                return report_usage_error(&message);
+            }
+            let server = load_server_url(&home);
+            let output = config::format_service_url(&server);
+            print_line(&output);
+            return ok(());
+        }
+        if (action == set_action) {
+            if (args.len() != 4) {
+                let message = "invalid arguments";
+                return report_usage_error(&message);
+            }
+            let candidate = args[3].to_string();
+            if (!config::is_valid_server_url(&candidate)) {
+                let message = "invalid server url: must start with http:// or https://";
+                return report_usage_error(&message);
+            }
+            let normalized = config::normalize_server_url(&candidate);
+            save_server_url(&home, &normalized)?;
+            print_line(&normalized);
+            return ok(());
+        }
+        let message = "unknown service command";
         return report_usage_error(&message);
     }
-    if (args.len() != 3) {
-        let message = "invalid arguments";
-        return report_usage_error(&message);
-    }
-    let keyword = args[2].to_string();
-    if (!search::is_valid_keyword(&keyword)) {
-        let message = "keyword must not be empty";
-        return report_usage_error(&message);
-    }
-    let server = load_server_url(&home);
-    return run_search(&server, &keyword);
+    let message = "unknown command";
+    return report_usage_error(&message);
 }

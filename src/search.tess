@@ -44,5 +44,5 @@ pub fn format_empty() -> String {
 
 /// 命令用法说明。
 pub fn usage_text() -> String {
-    return "usage: tailor search <keyword>";
+    return "usage: tailor search <keyword>\n       tailor service get\n       tailor service set <server_url>";
 }

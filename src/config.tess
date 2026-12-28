@@ -1,7 +1,8 @@
 // Tailor CLI 配置纯逻辑层（无插件依赖，可直接单测）
 //
-// 负责用户配置文件 ~/.tailor/setting.json 的默认内容、路径拼接规则
-// 与服务端 URL 归一化；环境变量读取、文件读写与 JSON 解析由 main.tess 完成。
+// 负责用户配置文件 ~/.tailor/setting.json 的默认内容、路径拼接规则、
+// 服务端 URL 校验/归一化与规范配置文本生成；环境变量读取、文件读写与
+// JSON 解析由 main.tess 完成。
 
 import std::path;
 import std::string;
@@ -18,11 +19,72 @@ pub const SETTING_FILE_NAME: String = "setting.json";
 /// 配置中服务端地址字段名。
 pub const SERVER_URL_KEY: String = "server_url";
 
+/// 判断服务端地址是否合法：trim 后须以 http:// 或 https:// 开头且前缀后内容非空。
+pub fn is_valid_server_url(candidate: &String) -> Bool {
+    let raw = candidate.to_string();
+    let trimmed = raw.trim();
+    let http_prefix = "http://";
+    let https_prefix = "https://";
+    if (trimmed.starts_with(http_prefix)) {
+        return trimmed.len() > http_prefix.len();
+    }
+    if (trimmed.starts_with(https_prefix)) {
+        return trimmed.len() > https_prefix.len();
+    }
+    return false;
+}
+
+/// 转义 JSON 字符串内容中的 `"`、`\` 与控制字符（不含外层引号）。
+pub fn escape_json_string(text: &String) -> String {
+    let raw = text.to_string();
+    let length = raw.len();
+    var result = "";
+    var segment = 0;
+    var index = 0;
+    while (index < length) {
+        let byte = string::byte_at(raw, index);
+        var replacement = "";
+        var needs_escape = true;
+        if (byte == 34) {
+            replacement = "\\\"";
+        } else if (byte == 92) {
+            replacement = "\\\\";
+        } else if (byte == 10) {
+            replacement = "\\n";
+        } else if (byte == 13) {
+            replacement = "\\r";
+        } else if (byte == 9) {
+            replacement = "\\t";
+        } else {
+            needs_escape = false;
+        }
+        if (needs_escape) {
+            if (index > segment) {
+                result = result + string::byte_slice(raw, segment, index);
+            }
+            result = result + replacement;
+            segment = index + 1;
+        }
+        index += 1;
+    }
+    if (segment < length) {
+        result = result + string::byte_slice(raw, segment, length);
+    }
+    return result;
+}
+
+/// 指定服务端地址的规范配置文本（2 空格缩进 JSON）。
+pub fn setting_text_with_server(server: &String) -> String {
+    let key: String = SERVER_URL_KEY;
+    let raw = server.to_string();
+    let escaped = escape_json_string(&raw);
+    return format("{\n  \"{}\": \"{}\"\n}\n", key, escaped);
+}
+
 /// 默认配置文件内容（2 空格缩进 JSON）。
 pub fn default_setting_text() -> String {
-    let key: String = SERVER_URL_KEY;
     let server: String = DEFAULT_SERVER;
-    return format("{\n  \"{}\": \"{}\"\n}\n", key, server);
+    return setting_text_with_server(&server);
 }
 
 /// 用户主目录下的配置目录路径（~/.tailor）。
@@ -37,6 +99,11 @@ pub fn setting_path(home: &String) -> String {
     let dir = setting_dir(home);
     let file_name: String = SETTING_FILE_NAME;
     return path::join(dir, file_name);
+}
+
+/// `service get` 的纯文本输出内容：仅当前服务地址（已归一化）。
+pub fn format_service_url(server: &String) -> String {
+    return normalize_server_url(server);
 }
 
 /// 归一化服务端地址：去除首尾空白与尾部斜杠，为空时回退默认地址。
