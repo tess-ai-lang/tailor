@@ -39,6 +39,7 @@ tessc test --format=json tests/search_logic_test.tess
 tessc test --format=json tests/config_logic_test.tess
 tessc test --format=json tests/push_logic_test.tess
 tessc build --plugin-mode=static -o dist/tailor.exe src/main.tess
+powershell -File build.ps1 [-OutputDir <dir>] [-Platform win|posix]   # 等价构建脚本（校验 tessc 与 libs/*.tlb 平台目标）
 dist/tailor.exe search thread
 dist/tailor.exe service get
 dist/tailor.exe service set http://127.0.0.1:8080
@@ -53,6 +54,7 @@ dist/tailor.exe push [--token secret]
 tailor/
 ├── VERSION                      # 版本号（0.1.0，与 tess.toml [package].version 一致）
 ├── tess.toml                    # 根工程清单（Tess 应用 + 插件依赖）
+├── build.ps1                    # 构建脚本：校验 libs/*.tlb 平台目标并产出 dist/tailor.exe
 ├── src/
 │   ├── main.tess                # CLI 入口：配置初始化、参数解析、service get/set、search、push 上传流程、HTTP 请求、JSON 解析
 │   ├── config.tess              # 纯逻辑层：配置文件默认内容、路径拼接、URL 校验/归一化、规范配置文本

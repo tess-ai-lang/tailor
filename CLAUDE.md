@@ -28,7 +28,8 @@ Tailor 是 **Tess 语言包（`.tlb` 插件库）的管理与标准建设方案*
   - `src/main.tess`：入口层，启动时自动确保 `~/.tailor/setting.json` 存在（不存在则 `std::fs::mkdir` + 写入默认 `server_url: https://tailor.tessc.org`，已存在不覆盖）；读取该 `server_url`（缺失/非法回退默认）；`std::cli::args()` 解析 `search <关键词>`（经 `plugin::tess_http` 请求服务、`plugin::tess_json` 解析响应并输出纯文本表格）、`service get`（输出当前生效服务地址一行，已归一化）、`service set <server_url>`（校验 URL、归一化后更新 `server_url` 并输出归一化地址一行；现有配置为合法 JSON 对象时用 `tess_json::json_pointer_set` 仅更新该字段并保留其它字段，文件缺失或内容非法时用规范 JSON 覆盖写入）与 `push [--token <token>]`（读取当前目录 `tess.toml` → 定位并校验 `.tlb` 产物 → 经 `std::fs::read_text` + `tess_http::string_to_bytes` 取字节 → 分片 Base64 经 `tess_http::post/put/delete` 创建会话/上传分片/完成上传，失败时尽力 `DELETE` 中止会话；成功输出 `pushed <name>@<version>`）。
   - 已确认 CLI 契约：`tailor search <关键词>`、`tailor service get`、`tailor service set <server_url>` 与 `tailor push [--token <token>]`，服务地址来自 `~/.tailor/setting.json` 的 `server_url`（默认 `https://tailor.tessc.org`），纯文本输出；除 `push` 的可选 `--token` 外无 `--server`/`--json`/`--help`。
   - 构建产物 `dist/tailor.exe`（被 `.gitignore` 忽略）。
-- 无 `build.ps1`、`examples/`；`libs/*.tlb` 为确定性 STORE zip，内含 `tlb.json`、`*.tessabi.json`、`*.h`、`plugin.mb` 与 `src/` 源码；视为预构建上游产物，非任务需要不要改写。
+- `build.ps1`：CLI 构建脚本（参数 `-OutputDir` 默认 `dist`、`-Platform` 默认宿主平台），校验 `tessc` 与 `tess.toml` 各 `[plugins.*]` 的 `tlb` 存在且 `tlb.json` 的 `target` 与平台匹配，逐步回显命令并执行 `tessc build --plugin-mode=static -o <OutputDir>/tailor[.exe] src/main.tess`，失败即 `throw`。
+- 无 `examples/`；`libs/*.tlb` 为确定性 STORE zip，内含 `tlb.json`、`*.tessabi.json`、`*.h`、`plugin.mb` 与 `src/` 源码；视为预构建上游产物，非任务需要不要改写。
 - `.claude/skills/eazy-rag-*` 为 EAZY.RAG 协作技能；`.mcp.json` 含 RAG 鉴权令牌，被 `.gitignore` 忽略且绝不提交。
 
 ## Important constraints
@@ -71,6 +72,7 @@ tessc test --format=json tests/search_logic_test.tess                # 查询纯
 tessc test --format=json tests/config_logic_test.tess                # 配置纯逻辑层单测
 tessc test --format=json tests/push_logic_test.tess                  # 发布纯逻辑层单测
 tessc build --plugin-mode=static -o dist/tailor.exe src/main.tess    # 构建 CLI 可执行文件
+powershell -File build.ps1 [-OutputDir <dir>] [-Platform win|posix]  # 等价构建脚本（校验 tessc 与 libs/*.tlb 平台目标）
 dist/tailor.exe search thread                                        # 运行 tailor search（读取 ~/.tailor/setting.json 的 server_url，默认 https://tailor.tessc.org）
 dist/tailor.exe service get                                          # 输出当前生效的服务地址一行
 dist/tailor.exe service set http://127.0.0.1:8080                    # 设置当前服务器 URL（校验 http/https 前缀并归一化写入 setting.json）
@@ -91,6 +93,7 @@ tailor/
 ├── .gitignore                    # 忽略产物、敏感文件（含 .mcp.json）
 ├── VERSION                       # 版本号（0.1.0，与 tess.toml [package].version 一致）
 ├── tess.toml                     # 根工程清单（静态链接 tess_http / tess_json）
+├── build.ps1                     # CLI 构建脚本（校验插件 tlb 平台目标并产出 dist/tailor.exe）
 ├── src/
 │   ├── main.tess                 # CLI 入口（配置初始化、参数解析、service get/set 写配置、search、push 分片上传、HTTP 请求、JSON 解析、表格输出）
 │   ├── config.tess               # 纯逻辑层（配置默认内容、路径拼接、URL 校验/归一化、JSON 转义、规范配置文本）
