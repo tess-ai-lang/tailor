@@ -89,6 +89,7 @@ tailor/
 ├── README.md                     # 项目说明、tailor search / service get / service set / push 用法与构建验证
 ├── LICENSE
 ├── .gitignore                    # 忽略产物、敏感文件（含 .mcp.json）
+├── VERSION                       # 版本号（0.1.0，与 tess.toml [package].version 一致）
 ├── tess.toml                     # 根工程清单（静态链接 tess_http / tess_json）
 ├── src/
 │   ├── main.tess                 # CLI 入口（配置初始化、参数解析、service get/set 写配置、search、push 分片上传、HTTP 请求、JSON 解析、表格输出）

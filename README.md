@@ -51,6 +51,7 @@ dist/tailor.exe push [--token secret]
 
 ```text
 tailor/
+├── VERSION                      # 版本号（0.1.0，与 tess.toml [package].version 一致）
 ├── tess.toml                    # 根工程清单（Tess 应用 + 插件依赖）
 ├── src/
 │   ├── main.tess                # CLI 入口：配置初始化、参数解析、service get/set、search、push 上传流程、HTTP 请求、JSON 解析
