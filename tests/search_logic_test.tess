@@ -1,0 +1,57 @@
+import "../src/search.tess" as search;
+
+test "usage text" {
+    let expected = "usage: tailor search <keyword>";
+    let actual = search::usage_text();
+    assert(actual == expected, "usage text mismatch");
+}
+
+test "valid keyword" {
+    let ok_word = "thread";
+    assert(search::is_valid_keyword(&ok_word), "normal keyword should be valid");
+    let chinese = "压缩";
+    assert(search::is_valid_keyword(&chinese), "non-ascii keyword should be valid");
+}
+
+test "invalid keywords" {
+    let empty = "";
+    assert(!search::is_valid_keyword(&empty), "empty keyword should be invalid");
+    let spaces = "   \t ";
+    assert(!search::is_valid_keyword(&spaces), "blank keyword should be invalid");
+}
+
+test "build search url" {
+    let keyword = "tess.thread";
+    let actual = search::build_search_url(&keyword);
+    let expected = "http://127.0.0.1:8080/api/v1/packages?q=tess.thread";
+    assert(actual == expected, "url mismatch");
+    let encoded_keyword = "a%20b%26c";
+    let actual_encoded = search::build_search_url(&encoded_keyword);
+    let expected_encoded = "http://127.0.0.1:8080/api/v1/packages?q=a%20b%26c";
+    assert(actual_encoded == expected_encoded, "encoded url mismatch");
+}
+
+test "format header" {
+    let actual = search::format_header();
+    let expected = "NAME\tLATEST\tVERSIONS\tDESCRIPTION";
+    assert(actual == expected, "header mismatch");
+}
+
+test "format package row" {
+    let name = "tess.zip";
+    let latest = "0.1.1";
+    let description = "ZIP archive helpers";
+    let actual = search::format_package_row(&name, &latest, 2, &description);
+    let expected = "tess.zip\t0.1.1\t2\tZIP archive helpers";
+    assert(actual == expected, "row mismatch");
+    let empty_description = "";
+    let empty_row = search::format_package_row(&name, &latest, 1, &empty_description);
+    let expected_empty = "tess.zip\t0.1.1\t1\t";
+    assert(empty_row == expected_empty, "empty description row mismatch");
+}
+
+test "format empty" {
+    let actual = search::format_empty();
+    let expected = "no packages found";
+    assert(actual == expected, "empty message mismatch");
+}

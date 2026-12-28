@@ -1,0 +1,50 @@
+// Tailor CLI 查询纯逻辑层（无插件 / 平台依赖，可直接单测）
+//
+// 负责 search 子命令的 URL 构造、关键词校验与纯文本输出格式化；
+// 网络请求与 JSON 解析由 main.tess 经 plugin::tess_http / plugin::tess_json 完成。
+
+/// 默认 Tailor Server 地址。
+pub const DEFAULT_SERVER: String = "http://127.0.0.1:8080";
+
+/// 包列表 / 搜索接口路径。
+pub const PACKAGES_PATH: String = "/api/v1/packages";
+
+/// 查询参数名。
+pub const QUERY_PARAM: String = "q";
+
+/// 关键词 trim 后非空才允许查询。
+pub fn is_valid_keyword(keyword: &String) -> Bool {
+    return keyword.trim().len() > 0;
+}
+
+/// 由已 URL 编码的关键词构造搜索请求 URL。
+pub fn build_search_url(encoded_keyword: &String) -> String {
+    let server: String = DEFAULT_SERVER;
+    let path: String = PACKAGES_PATH;
+    let param: String = QUERY_PARAM;
+    let keyword = encoded_keyword.to_string();
+    return format("{}{}?{}={}", server, path, param, keyword);
+}
+
+/// 输出表头行。
+pub fn format_header() -> String {
+    return "NAME\tLATEST\tVERSIONS\tDESCRIPTION";
+}
+
+/// 输出单个包的表格行。
+pub fn format_package_row(name: &String, latest: &String, version_count: Int, description: &String) -> String {
+    let name_text = name.to_string();
+    let latest_text = latest.to_string();
+    let description_text = description.to_string();
+    return format("{}\t{}\t{}\t{}", name_text, latest_text, version_count, description_text);
+}
+
+/// 无匹配包时的输出文案。
+pub fn format_empty() -> String {
+    return "no packages found";
+}
+
+/// 命令用法说明。
+pub fn usage_text() -> String {
+    return "usage: tailor search <keyword>";
+}
