@@ -8,7 +8,7 @@ Tailor 是 **Tess 语言包（`.tlb` 插件库）的管理与标准建设方案*
 
 - `doc/`：Tess 语言开发手册、L2 插件库项目规范与 Tailor Server API 对接文档（事实上的规则书）。
 - `libs/`：随仓库分发的预构建 Tess 插件库 `.tlb`（`tess.http.0.1.4`、`tess.json.0.1.1`、`tess.thread.0.1.0`、`tess.zip.0.1.1`）。
-- `src/`、`tests/`、`tess.toml`：根工程实现的 `tailor` CLI（Tess 应用，静态链接 `tess.http` / `tess.json`），当前提供 `tailor search <关键词>`、`tailor service get` 与 `tailor service set <server_url>` 子命令，`search` 对接 Tailor Server 的包列表/搜索接口，`service get` 输出当前生效的服务地址，`service set` 设置并保存当前服务地址。
+- `src/`、`tests/`、`tess.toml`：根工程实现的 `tailor` CLI（Tess 应用，静态链接 `tess.http` / `tess.json`），当前提供 `tailor search <关键词>`、`tailor service get`、`tailor service set <server_url>` 与 `tailor push [--token <token>]` 子命令，`search` 对接 Tailor Server 的包列表/搜索接口，`service get` 输出当前生效的服务地址，`service set` 设置并保存当前服务地址，`push` 读取当前项目 `tess.toml` 定位 `.tlb` 产物并分片上传到服务端。
 
 在此仓库工作，包括按规范编写/维护 Tess 工程与源码、审阅规范文档、管理 `.tlb` 预构建包。
 
@@ -17,15 +17,16 @@ Tailor 是 **Tess 语言包（`.tlb` 插件库）的管理与标准建设方案*
 - [doc/tailor服务API.md](doc/tailor服务API.md)：Tailor Server HTTP API 对接文档（接口、数据模型、错误码、分片上传、对接注意事项）。
 - [doc/Tess项目规范.md](doc/Tess项目规范.md)：L2 插件库项目（如 `Tess.Net`、`Tess.Http`、`Tess.Thread`）的完整规范——目录布局、分层依赖、命名/元数据、`tess.toml`、`build.ps1`、测试、示例、文档、验证闭环、语言坑点与 Git 约定。**写任何插件库代码前先读它。**
 - [doc/Tess开发手册-v0.6.7.md](doc/Tess开发手册-v0.6.7.md)：Tess 语言与 `tessc` 工具链手册（语法、类型、标准库、内存模型、插件/FFI/unsafe、诊断码、`.tlb` 机制）。语言语义以手册与《Tess 基础语法规范》为准；工具链以本机 `tessc --version` 为准。
-- `README.md`：项目定位、`tailor search` / `tailor service get` / `tailor service set` 用法、构建与验证命令、目录结构。
+- `README.md`：项目定位、`tailor search` / `tailor service get` / `tailor service set` / `tailor push` 用法、构建与验证命令、目录结构。
 
 ## Current state
 
-- 根工程为 Tess CLI 应用（`tess.toml` + `src/main.tess` + `src/config.tess` + `src/search.tess` + `tests/*_logic_test.tess`）：
+- 根工程为 Tess CLI 应用（`tess.toml` + `src/main.tess` + `src/config.tess` + `src/search.tess` + `src/push.tess` + `tests/*_logic_test.tess`）：
   - `src/config.tess`：纯逻辑层（配置默认 JSON 文本、`~/.tailor` 路径拼接、服务端 URL 强校验（`http://`/`https://` 前缀且前缀后非空）与归一化/回退、JSON 字符串转义、指定地址的规范配置文本、`service get` 输出内容），无插件依赖，可 `tessc test`。
   - `src/search.tess`：纯逻辑层（URL 构造、关键词校验、表头/行/空结果格式化、用法说明），无插件依赖，可 `tessc test`。
-  - `src/main.tess`：入口层，启动时自动确保 `~/.tailor/setting.json` 存在（不存在则 `std::fs::mkdir` + 写入默认 `server_url: https://tailor.tessc.org`，已存在不覆盖）；读取该 `server_url`（缺失/非法回退默认）；`std::cli::args()` 解析 `search <关键词>`（经 `plugin::tess_http` 请求服务、`plugin::tess_json` 解析响应并输出纯文本表格）、`service get`（输出当前生效服务地址一行，已归一化）与 `service set <server_url>`（校验 URL、归一化后更新 `server_url` 并输出归一化地址一行；现有配置为合法 JSON 对象时用 `tess_json::json_pointer_set` 仅更新该字段并保留其它字段，文件缺失或内容非法时用规范 JSON 覆盖写入）。
-  - 已确认 CLI 契约：`tailor search <关键词>`、`tailor service get` 与 `tailor service set <server_url>`，服务地址来自 `~/.tailor/setting.json` 的 `server_url`（默认 `https://tailor.tessc.org`），纯文本输出；无 `--server`/`--json`/`--help`。
+  - `src/push.tess`：纯逻辑层（当前目录列表文件名、最小 TOML 扫描解析 `[package].name` 与 `[plugins.*].tlb` 声明、产物选择优先级（`dist/` 下与包名匹配优先，其次 `dist/` 下任意声明，仅 `libs/` 依赖不算产物）、`.tlb` 文件名解析包名/版本与包名/SemVer 校验、分片计算与大小校验（≤ 16 MiB、单片 12288 字节）、Token 校验、上传 URL/请求体/请求头构造与 `pushed <name>@<version>` 输出格式化），无插件依赖，可 `tessc test`。
+  - `src/main.tess`：入口层，启动时自动确保 `~/.tailor/setting.json` 存在（不存在则 `std::fs::mkdir` + 写入默认 `server_url: https://tailor.tessc.org`，已存在不覆盖）；读取该 `server_url`（缺失/非法回退默认）；`std::cli::args()` 解析 `search <关键词>`（经 `plugin::tess_http` 请求服务、`plugin::tess_json` 解析响应并输出纯文本表格）、`service get`（输出当前生效服务地址一行，已归一化）、`service set <server_url>`（校验 URL、归一化后更新 `server_url` 并输出归一化地址一行；现有配置为合法 JSON 对象时用 `tess_json::json_pointer_set` 仅更新该字段并保留其它字段，文件缺失或内容非法时用规范 JSON 覆盖写入）与 `push [--token <token>]`（读取当前目录 `tess.toml` → 定位并校验 `.tlb` 产物 → 经 `std::fs::read_text` + `tess_http::string_to_bytes` 取字节 → 分片 Base64 经 `tess_http::post/put/delete` 创建会话/上传分片/完成上传，失败时尽力 `DELETE` 中止会话；成功输出 `pushed <name>@<version>`）。
+  - 已确认 CLI 契约：`tailor search <关键词>`、`tailor service get`、`tailor service set <server_url>` 与 `tailor push [--token <token>]`，服务地址来自 `~/.tailor/setting.json` 的 `server_url`（默认 `https://tailor.tessc.org`），纯文本输出；除 `push` 的可选 `--token` 外无 `--server`/`--json`/`--help`。
   - 构建产物 `dist/tailor.exe`（被 `.gitignore` 忽略）。
 - 无 `build.ps1`、`examples/`；`libs/*.tlb` 为确定性 STORE zip，内含 `tlb.json`、`*.tessabi.json`、`*.h`、`plugin.mb` 与 `src/` 源码；视为预构建上游产物，非任务需要不要改写。
 - `.claude/skills/eazy-rag-*` 为 EAZY.RAG 协作技能；`.mcp.json` 含 RAG 鉴权令牌，被 `.gitignore` 忽略且绝不提交。
@@ -68,10 +69,12 @@ tessc fmt --check src tests                                          # 仅校验
 tessc check --diagnostics=json src tests                             # 静态检查（JSON Lines 诊断）
 tessc test --format=json tests/search_logic_test.tess                # 查询纯逻辑层单测
 tessc test --format=json tests/config_logic_test.tess                # 配置纯逻辑层单测
+tessc test --format=json tests/push_logic_test.tess                  # 发布纯逻辑层单测
 tessc build --plugin-mode=static -o dist/tailor.exe src/main.tess    # 构建 CLI 可执行文件
 dist/tailor.exe search thread                                        # 运行 tailor search（读取 ~/.tailor/setting.json 的 server_url，默认 https://tailor.tessc.org）
 dist/tailor.exe service get                                          # 输出当前生效的服务地址一行
 dist/tailor.exe service set http://127.0.0.1:8080                    # 设置当前服务器 URL（校验 http/https 前缀并归一化写入 setting.json）
+dist/tailor.exe push [--token secret]                                # 读取当前目录 tess.toml 的 dist/ .tlb 产物并分片上传到服务端（可选 Bearer Token）
 tessc build --plugin-mode=dynamic -o <out.tlb> <root.tess>           # 构建插件 .tlb（v0.6.7，其他工程）
 powershell -File build.ps1 [-Platform win|posix] [-OutputDir <dir>]  # 插件库打包（其他工程）
 ```
@@ -83,17 +86,19 @@ powershell -File build.ps1 [-Platform win|posix] [-OutputDir <dir>]  # 插件库
 ```text
 tailor/
 ├── CLAUDE.md                     # 本文件
-├── README.md                     # 项目说明、tailor search / service get / service set 用法与构建验证
+├── README.md                     # 项目说明、tailor search / service get / service set / push 用法与构建验证
 ├── LICENSE
 ├── .gitignore                    # 忽略产物、敏感文件（含 .mcp.json）
 ├── tess.toml                     # 根工程清单（静态链接 tess_http / tess_json）
 ├── src/
-│   ├── main.tess                 # CLI 入口（配置初始化、参数解析、service get/set 写配置、HTTP 请求、JSON 解析、表格输出）
+│   ├── main.tess                 # CLI 入口（配置初始化、参数解析、service get/set 写配置、search、push 分片上传、HTTP 请求、JSON 解析、表格输出）
 │   ├── config.tess               # 纯逻辑层（配置默认内容、路径拼接、URL 校验/归一化、JSON 转义、规范配置文本）
-│   └── search.tess               # 纯逻辑层（URL 构造、关键词校验、输出格式化、用法说明）
+│   ├── search.tess               # 纯逻辑层（URL 构造、关键词校验、输出格式化、用法说明）
+│   └── push.tess                 # 纯逻辑层（tess.toml 产物定位、.tlb 文件名解析、分片校验、上传请求构造与输出格式化）
 ├── tests/
 │   ├── search_logic_test.tess    # 查询纯逻辑层单元测试
-│   └── config_logic_test.tess    # 配置纯逻辑层单元测试
+│   ├── config_logic_test.tess    # 配置纯逻辑层单元测试
+│   └── push_logic_test.tess      # 发布纯逻辑层单元测试
 ├── doc/
 │   ├── tailor服务API.md          # Tailor Server API 对接文档
 │   ├── Tess开发手册-v0.6.7.md     # 语言与 tessc 工具链手册

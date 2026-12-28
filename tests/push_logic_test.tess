@@ -1,0 +1,254 @@
+import "../src/push.tess" as push;
+
+fn expect_artifact(path: String) -> push::TlbArtifact {
+    match (push::parse_tlb_artifact(&path)) {
+        case ok(v) => {
+            return v;
+        }
+        case err(e) => {
+            panic(format("unexpected artifact error: {}", e.message));
+            return push::TlbArtifact {
+                name: "",
+                version: ""
+            };
+        }
+    }
+}
+
+fn expect_artifact_err(path: String) -> String {
+    match (push::parse_tlb_artifact(&path)) {
+        case ok(_) => {
+            panic(format("expected artifact error for '{}'", path));
+            return "";
+        }
+        case err(e) => {
+            return e.message;
+        }
+    }
+}
+
+fn expect_selected(text: String) -> String {
+    match (push::select_artifact_path(&text)) {
+        case ok(v) => {
+            return v;
+        }
+        case err(e) => {
+            panic(format("unexpected select error: {}", e.message));
+            return "";
+        }
+    }
+}
+
+fn expect_select_err(text: String) -> String {
+    match (push::select_artifact_path(&text)) {
+        case ok(_) => {
+            panic("expected select error");
+            return "";
+        }
+        case err(e) => {
+            return e.message;
+        }
+    }
+}
+
+test "manifest path" {
+    let actual = push::manifest_path();
+    assert(actual == "tess.toml", "manifest path mismatch");
+}
+
+test "select dist artifact declared in plugins section" {
+    let manifest = "[package]\nname = \"tess_thread\"\nversion = \"0.1.0\"\n\n[build]\nplugin-mode = \"static\"\n\n[plugins.tess_thread]\ntlb = \"dist/tess.thread.0.1.0.tlb\"\n\n[plugins.tess_net]\ntlb = \"libs/tess.net.0.1.0.tlb\"\nexport = \"static\"\n";
+    let actual = expect_selected(manifest);
+    let expected = "dist/tess.thread.0.1.0.tlb";
+    assert(actual == expected, "dist artifact path mismatch");
+}
+
+test "select prefers package matching dist artifact" {
+    let manifest = "[package]\nname = \"tess_demo\"\nversion = \"0.2.0\"\n\n[plugins.other]\ntlb = \"dist/other.0.1.0.tlb\"\n\n[plugins.tess_demo]\ntlb = \"dist/tess.demo.0.2.0.tlb\"\n";
+    let actual = expect_selected(manifest);
+    let expected = "dist/tess.demo.0.2.0.tlb";
+    assert(actual == expected, "package matching artifact should be preferred");
+}
+
+test "select ignores comments and inline comments" {
+    let manifest = "# project manifest\n[package] # root\nname = \"tess_demo\" # name\nversion = \"0.1.0\"\n\n[plugins.tess_demo] # self\ntlb = \"dist/tess.demo.0.1.0.tlb\" # artifact\n";
+    let actual = expect_selected(manifest);
+    let expected = "dist/tess.demo.0.1.0.tlb";
+    assert(actual == expected, "commented manifest selection mismatch");
+}
+
+test "select falls back to any dist artifact" {
+    let manifest = "[package]\nname = \"tailor\"\nversion = \"0.1.0\"\n\n[plugins.tess_http]\ntlb = \"dist/tess.http.0.1.0.tlb\"\n";
+    let actual = expect_selected(manifest);
+    let expected = "dist/tess.http.0.1.0.tlb";
+    assert(actual == expected, "dist fallback mismatch");
+}
+
+test "select errors without tlb declaration" {
+    let manifest = "[package]\nname = \"tailor\"\nversion = \"0.1.0\"\n\n[build]\nplugin-mode = \"static\"\n";
+    let message = expect_select_err(manifest);
+    assert(message.len() > 0, "missing declaration should produce error message");
+}
+
+test "select errors when only dependency libs declared" {
+    let manifest = "[package]\nname = \"tailor\"\nversion = \"0.1.0\"\n\n[plugins.tess_http]\ntlb = \"libs/tess.http.0.1.4.tlb\"\n\n[plugins.tess_json]\ntlb = \"libs/tess.json.0.1.1.tlb\"\n";
+    let message = expect_select_err(manifest);
+    assert(message.len() > 0, "libs-only manifest should produce error message");
+}
+
+test "parse tlb artifact filename" {
+    let path = "dist/tess.http.0.1.0.tlb";
+    let artifact = expect_artifact(path);
+    assert(artifact.name == "tess.http", "artifact name mismatch");
+    assert(artifact.version == "0.1.0", "artifact version mismatch");
+    let prerelease = expect_artifact("dist/tess.demo.1.2.3-rc.1+build.5.tlb");
+    assert(prerelease.name == "tess.demo", "prerelease name mismatch");
+    assert(prerelease.version == "1.2.3-rc.1+build.5", "prerelease version mismatch");
+}
+
+test "parse invalid tlb artifact filename" {
+    let missing_suffix = expect_artifact_err("dist/tess.http.0.1.0.zip");
+    assert(missing_suffix.len() > 0, "non-tlb file should fail");
+    let bad_version = expect_artifact_err("dist/tess.http.1.0.tlb");
+    assert(bad_version.len() > 0, "two-part version should fail");
+    let bad_name = expect_artifact_err("dist/Tess.Http.0.1.0.tlb");
+    assert(bad_name.len() > 0, "uppercase package name should fail");
+}
+
+test "valid package names" {
+    let dotted = "tess.http";
+    assert(push::is_valid_package_name(&dotted), "dotted name should be valid");
+    let underscored = "tess_demo-1";
+    assert(push::is_valid_package_name(&underscored), "underscore/dash name should be valid");
+    let empty = "";
+    assert(!push::is_valid_package_name(&empty), "empty name should be invalid");
+    let uppercase = "Tess";
+    assert(!push::is_valid_package_name(&uppercase), "uppercase name should be invalid");
+    let leading_dot = ".tess";
+    assert(!push::is_valid_package_name(&leading_dot), "leading dot name should be invalid");
+}
+
+test "valid semver versions" {
+    let plain = "0.1.0";
+    assert(push::is_valid_semver(&plain), "plain version should be valid");
+    let pre = "1.2.3-rc.1";
+    assert(push::is_valid_semver(&pre), "prerelease version should be valid");
+    let build = "1.2.3+build.01";
+    assert(push::is_valid_semver(&build), "build version should be valid");
+    let both = "1.2.3-alpha.1+build-2";
+    assert(push::is_valid_semver(&both), "prerelease+build version should be valid");
+}
+
+test "invalid semver versions" {
+    let short = "1.0";
+    assert(!push::is_valid_semver(&short), "two-part version should be invalid");
+    let leading_zero = "01.0.0";
+    assert(!push::is_valid_semver(&leading_zero), "leading zero core should be invalid");
+    let pre_zero = "1.0.0-01";
+    assert(!push::is_valid_semver(&pre_zero), "numeric prerelease leading zero should be invalid");
+    let empty_pre = "1.0.0-";
+    assert(!push::is_valid_semver(&empty_pre), "empty prerelease should be invalid");
+    let empty_build = "1.0.0+";
+    assert(!push::is_valid_semver(&empty_build), "empty build should be invalid");
+    let bad_char = "1.0.0-alpha_1";
+    assert(!push::is_valid_semver(&bad_char), "invalid prerelease char should be invalid");
+}
+
+test "chunk count and size validation" {
+    assert(push::chunk_size() == 12288, "chunk size mismatch");
+    assert(push::chunk_count(0) == 0, "empty size chunk count mismatch");
+    assert(push::chunk_count(1) == 1, "single byte chunk count mismatch");
+    assert(push::chunk_count(12288) == 1, "exact chunk size mismatch");
+    assert(push::chunk_count(12289) == 2, "chunk boundary mismatch");
+    assert(push::chunk_count(16777216) == 1366, "max size chunk count mismatch");
+    let empty_size = 0;
+    match (push::validate_artifact_size(empty_size)) {
+        case ok(_) => {
+            panic("empty artifact should be rejected");
+        }
+        case err(e) => {
+            assert(e.message.len() > 0, "empty artifact error message required");
+        }
+    }
+    let too_large = 16777217;
+    match (push::validate_artifact_size(too_large)) {
+        case ok(_) => {
+            panic("oversized artifact should be rejected");
+        }
+        case err(e) => {
+            assert(e.message.len() > 0, "oversized artifact error message required");
+        }
+    }
+    let valid_size = 12289;
+    match (push::validate_artifact_size(valid_size)) {
+        case ok(_) => {
+            let passed = true;
+            assert(passed, "valid size should pass");
+        }
+        case err(e) => {
+            panic(format("valid size rejected: {}", e.message));
+        }
+    }
+}
+
+test "token validation" {
+    let token = "secret";
+    assert(push::is_valid_token(&token), "normal token should be valid");
+    let empty = "";
+    assert(!push::is_valid_token(&empty), "empty token should be invalid");
+    let blanks = "   ";
+    assert(!push::is_valid_token(&blanks), "blank token should be invalid");
+    let injected = "a\r\nb";
+    assert(!push::is_valid_token(&injected), "token with newline should be invalid");
+}
+
+test "request headers" {
+    let json_type = "application/json";
+    let token = "secret";
+    let actual = push::request_headers(&json_type, &token);
+    let expected = "Content-Type: application/json\r\nAuthorization: Bearer secret\r\n";
+    assert(actual == expected, "auth headers mismatch");
+    let no_token = "";
+    let plain = push::request_headers(&json_type, &no_token);
+    let expected_plain = "Content-Type: application/json\r\n";
+    assert(plain == expected_plain, "plain headers mismatch");
+    let empty_type = "";
+    let auth_only = push::request_headers(&empty_type, &token);
+    let expected_auth = "Authorization: Bearer secret\r\n";
+    assert(auth_only == expected_auth, "auth-only headers mismatch");
+    let none_headers = push::request_headers(&empty_type, &no_token);
+    assert(none_headers.len() == 0, "empty headers mismatch");
+}
+
+test "build create body" {
+    let actual = push::build_create_body(3);
+    let expected = "{\"chunk_count\":3}";
+    assert(expected == actual, "create body mismatch");
+}
+
+test "build upload urls" {
+    let server = "http://127.0.0.1:18080";
+    let name = "tess.http";
+    let version = "0.1.0";
+    let uploads = push::build_uploads_url(&server, &name, &version);
+    let expected_uploads = "http://127.0.0.1:18080/api/v1/packages/tess.http/versions/0.1.0/uploads";
+    assert(uploads == expected_uploads, "uploads url mismatch");
+    let upload_id = "u123-1";
+    let chunk = push::build_chunk_url(&server, &upload_id, 2);
+    let expected_chunk = "http://127.0.0.1:18080/api/v1/uploads/u123-1/chunks/2";
+    assert(chunk == expected_chunk, "chunk url mismatch");
+    let complete = push::build_complete_url(&server, &upload_id);
+    let expected_complete = "http://127.0.0.1:18080/api/v1/uploads/u123-1/complete";
+    assert(complete == expected_complete, "complete url mismatch");
+    let abort = push::build_abort_url(&server, &upload_id);
+    let expected_abort = "http://127.0.0.1:18080/api/v1/uploads/u123-1";
+    assert(abort == expected_abort, "abort url mismatch");
+}
+
+test "format push result" {
+    let name = "tess.http";
+    let version = "0.1.0";
+    let actual = push::format_push_result(&name, &version);
+    let expected = "pushed tess.http@0.1.0";
+    assert(actual == expected, "push result mismatch");
+}

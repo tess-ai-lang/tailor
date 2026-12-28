@@ -1,0 +1,605 @@
+// Tailor CLI 发布纯逻辑层（无插件 / 平台依赖，可直接单测）
+//
+// 负责 tess.toml 产物声明解析与选择、.tlb 文件名解析（包名/版本）与校验、
+// 分片计算与大小校验、服务端上传接口 URL/请求体/请求头构造与输出格式化；
+// 文件读写、HTTP 请求与 JSON 解析由 main.tess 经 std::fs 与
+// plugin::tess_http / plugin::tess_json 完成。
+
+import std::path;
+import std::string;
+
+/// 当前项目清单文件名。
+pub const MANIFEST_FILE_NAME: String = "tess.toml";
+
+/// 分片原始字节上限（服务端单片解码后上限）。
+pub const CHUNK_SIZE: Int = 12288;
+
+/// 合并后 .tlb 总大小上限（16 MiB）。
+pub const MAX_TLB_BYTES: Int = 16777216;
+
+/// 分片数上限。
+pub const MAX_CHUNKS: Int = 4096;
+
+/// 包名最大长度（服务端限制）。
+pub const MAX_PACKAGE_NAME_LEN: Int = 64;
+
+/// 版本号最大长度（服务端限制）。
+pub const MAX_VERSION_LEN: Int = 64;
+
+/// 解析得到的 .tlb 产物标识。
+pub struct TlbArtifact {
+    pub name: String,
+    pub version: String,
+}
+
+/// tess.toml 解析结果（内部使用）。
+struct ManifestInfo {
+    package_name: String,
+    tlb_paths: [String],
+}
+
+fn is_lower_or_digit(byte: Int) -> Bool {
+    if (byte >= 97 && byte <= 122) {
+        return true;
+    }
+    if (byte >= 48 && byte <= 57) {
+        return true;
+    }
+    return false;
+}
+
+fn is_digit_byte(byte: Int) -> Bool {
+    return byte >= 48 && byte <= 57;
+}
+
+fn is_ident_char(byte: Int) -> Bool {
+    if (is_digit_byte(byte)) {
+        return true;
+    }
+    if (byte >= 65 && byte <= 90) {
+        return true;
+    }
+    if (byte >= 97 && byte <= 122) {
+        return true;
+    }
+    if (byte == 45) {
+        return true;
+    }
+    return false;
+}
+
+// ---- 清单解析与产物选择 ----
+
+/// 去掉行内注释（引号内的 `#` 不视为注释）并 trim。
+fn strip_comment(line: &String) -> String {
+    let raw = line.to_string();
+    let n = raw.len();
+    var in_string = false;
+    var escaped = false;
+    var i = 0;
+    while (i < n) {
+        let b = string::byte_at(raw, i);
+        if (in_string) {
+            if (escaped) {
+                escaped = false;
+            } else if (b == 92) {
+                escaped = true;
+            } else if (b == 34) {
+                in_string = false;
+            }
+        } else if (b == 34) {
+            in_string = true;
+        } else if (b == 35) {
+            let cut = string::byte_slice(raw, 0, i);
+            return cut.trim();
+        }
+        i += 1;
+    }
+    return raw.trim();
+}
+
+/// 解析已 trim 的双引号 basic string（不含转义复杂度，支持常见转义）。
+fn parse_basic_string(raw: &String) -> String {
+    let text = raw.to_string();
+    let n = text.len();
+    if (n < 2) {
+        return "";
+    }
+    let first = string::byte_at(text, 0);
+    let last = string::byte_at(text, n - 1);
+    if (first != 34 || last != 34) {
+        return "";
+    }
+    var out = "";
+    var i = 1;
+    while (i < n - 1) {
+        let b = string::byte_at(text, i);
+        if (b == 92 && i + 1 < n - 1) {
+            let next = string::byte_at(text, i + 1);
+            if (next == 34) {
+                out = out + "\"";
+                i += 2;
+            } else if (next == 92) {
+                out = out + "\\";
+                i += 2;
+            } else if (next == 110) {
+                out = out + "\n";
+                i += 2;
+            } else if (next == 116) {
+                out = out + "\t";
+                i += 2;
+            } else if (next == 114) {
+                out = out + "\r";
+                i += 2;
+            } else {
+                out = out + "\\";
+                i += 1;
+            }
+        } else {
+            let piece = string::byte_slice(text, i, i + 1);
+            out = out + piece;
+            i += 1;
+        }
+    }
+    return out;
+}
+
+/// 在单行中读取 `key = "string"` 的值；不匹配或非字符串时返回 none。
+fn value_for_key(line: &String, key: &String) -> String? {
+    let raw = line.to_string();
+    let wanted = key.to_string();
+    let eq = string::byte_find(raw, "=");
+    if (eq < 0) {
+        return none;
+    }
+    let left_raw = string::byte_slice(raw, 0, eq);
+    let left = left_raw.trim();
+    if (left != wanted) {
+        return none;
+    }
+    let right_raw = string::byte_slice(raw, eq + 1, raw.len());
+    let right = right_raw.trim();
+    if (right.len() < 2) {
+        return none;
+    }
+    let quote = string::byte_at(right, 0);
+    if (quote != 34) {
+        return none;
+    }
+    let parsed = parse_basic_string(&right);
+    return some(parsed);
+}
+
+fn parse_manifest(text: &String) -> ManifestInfo {
+    let raw = text.to_string();
+    let n = raw.len();
+    var package_name = "";
+    var tlb_paths: [String] = [];
+    var section = "";
+    var pos = 0;
+    while (pos <= n) {
+        var lf = pos;
+        while (lf < n && string::byte_at(raw, lf) != 10) {
+            lf += 1;
+        }
+        let line_raw = string::byte_slice(raw, pos, lf);
+        pos = lf + 1;
+        let cleaned = strip_comment(&line_raw);
+        if (cleaned.len() > 0) {
+            let first_byte = string::byte_at(cleaned, 0);
+            let last_index = cleaned.len() - 1;
+            let last_byte = string::byte_at(cleaned, last_index);
+            if (first_byte == 91 && last_byte == 93 && cleaned.len() > 1) {
+                let inner_raw = string::byte_slice(cleaned, 1, last_index);
+                section = inner_raw.trim();
+            } else if (section == "package") {
+                let name_key = "name";
+                let found_name = value_for_key(&cleaned, &name_key);
+                if (found_name.is_some()) {
+                    let name_value = found_name.unwrap();
+                    package_name = name_value.to_string();
+                }
+            } else {
+                let plugin_prefix = "plugins.";
+                if (section.starts_with(plugin_prefix)) {
+                    let tlb_key = "tlb";
+                    let found_tlb = value_for_key(&cleaned, &tlb_key);
+                    if (found_tlb.is_some()) {
+                        let tlb_value = found_tlb.unwrap();
+                        tlb_paths.push(tlb_value.to_string());
+                    }
+                }
+            }
+        }
+    }
+    return ManifestInfo {
+        package_name: package_name,
+        tlb_paths: tlb_paths
+    };
+}
+
+fn is_dist_artifact(tlb_path: &String) -> Bool {
+    let p = tlb_path.to_string();
+    let slash_prefix = "dist/";
+    let backslash_prefix = "dist\\";
+    if (p.starts_with(slash_prefix)) {
+        return true;
+    }
+    if (p.starts_with(backslash_prefix)) {
+        return true;
+    }
+    return false;
+}
+
+/// 由 `[package].name` 推导产物文件名前缀（`_` 转 `.`，末尾追加 `.`）。
+fn package_artifact_prefix(package_name: &String) -> String {
+    let raw = package_name.to_string();
+    let n = raw.len();
+    var out = "";
+    var i = 0;
+    while (i < n) {
+        let b = string::byte_at(raw, i);
+        if (b == 95) {
+            out = out + ".";
+        } else {
+            let piece = string::byte_slice(raw, i, i + 1);
+            out = out + piece;
+        }
+        i += 1;
+    }
+    if (out.len() > 0) {
+        return out + ".";
+    }
+    return out;
+}
+
+fn matches_package_artifact(tlb_path: &String, expected_prefix: &String) -> Bool {
+    let p = tlb_path.to_string();
+    let prefix = expected_prefix.to_string();
+    if (prefix.len() == 0) {
+        return false;
+    }
+    let base = path::basename(p);
+    let suffix = ".tlb";
+    if (!base.ends_with(suffix)) {
+        return false;
+    }
+    return base.starts_with(prefix);
+}
+
+/// 解析 tess.toml 并选出待上传的 .tlb 产物路径。
+///
+/// 优先级：`dist/` 下与 `[package].name` 匹配的自产物 > `dist/` 下任意 tlb 声明；
+/// 无可用产物声明时报错（不含 `libs/` 等依赖声明）。
+pub fn select_artifact_path(manifest_text: &String) -> Result<String, Error> {
+    let text = manifest_text.to_string();
+    let manifest = parse_manifest(&text);
+    let expected = package_artifact_prefix(&manifest.package_name);
+    let paths = manifest.tlb_paths;
+    var index = 0;
+    while (index < paths.len()) {
+        let candidate = paths[index].to_string();
+        if (is_dist_artifact(&candidate) && matches_package_artifact(&candidate, &expected)) {
+            return ok(candidate);
+        }
+        index += 1;
+    }
+    index = 0;
+    while (index < paths.len()) {
+        let candidate = paths[index].to_string();
+        if (is_dist_artifact(&candidate)) {
+            return ok(candidate);
+        }
+        index += 1;
+    }
+    return err(Error::new("no tlb artifact declared in tess.toml (expected [plugins.<alias>] tlb = \"dist/...\")"));
+}
+
+/// 当前目录清单路径。
+pub fn manifest_path() -> String {
+    let name: String = MANIFEST_FILE_NAME;
+    return name;
+}
+
+// ---- .tlb 文件名解析与校验 ----
+
+/// 判断包名是否符合服务端规则 `[a-z0-9][a-z0-9._-]{0,63}`。
+pub fn is_valid_package_name(name: &String) -> Bool {
+    let raw = name.to_string();
+    let n = raw.len();
+    let max_len: Int = MAX_PACKAGE_NAME_LEN;
+    if (n < 1 || n > max_len) {
+        return false;
+    }
+    let first = string::byte_at(raw, 0);
+    if (!is_lower_or_digit(first)) {
+        return false;
+    }
+    var i = 1;
+    while (i < n) {
+        let b = string::byte_at(raw, i);
+        if (!is_lower_or_digit(b) && b != 46 && b != 95 && b != 45) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn is_valid_numeric_identifier(text: &String, start: Int, end: Int) -> Bool {
+    let raw = text.to_string();
+    let len = end - start;
+    if (len < 1 || len > 18) {
+        return false;
+    }
+    let first = string::byte_at(raw, start);
+    if (!is_digit_byte(first)) {
+        return false;
+    }
+    if (len > 1 && first == 48) {
+        return false;
+    }
+    var i = start + 1;
+    while (i < end) {
+        if (!is_digit_byte(string::byte_at(raw, i))) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn is_valid_core(text: &String, core_end: Int) -> Bool {
+    let raw = text.to_string();
+    var seg_start = 0;
+    var seg_count = 0;
+    var i = 0;
+    while (i <= core_end) {
+        var is_sep = false;
+        if (i < core_end) {
+            is_sep = string::byte_at(raw, i) == 46;
+        } else {
+            is_sep = true;
+        }
+        if (is_sep) {
+            if (!is_valid_numeric_identifier(&raw, seg_start, i)) {
+                return false;
+            }
+            seg_count += 1;
+            seg_start = i + 1;
+        }
+        i += 1;
+    }
+    return seg_count == 3;
+}
+
+fn is_valid_identifier_sequence(text: &String, start: Int, end: Int, numeric_strict: Bool) -> Bool {
+    let raw = text.to_string();
+    if (start >= end) {
+        return false;
+    }
+    var seg_start = start;
+    var i = start;
+    while (i <= end) {
+        var is_sep = false;
+        if (i < end) {
+            is_sep = string::byte_at(raw, i) == 46;
+        } else {
+            is_sep = true;
+        }
+        if (is_sep) {
+            let seg_len = i - seg_start;
+            if (seg_len < 1) {
+                return false;
+            }
+            var all_digits = true;
+            var j = seg_start;
+            while (j < i) {
+                let b = string::byte_at(raw, j);
+                if (!is_ident_char(b)) {
+                    return false;
+                }
+                if (!is_digit_byte(b)) {
+                    all_digits = false;
+                }
+                j += 1;
+            }
+            if (numeric_strict && all_digits) {
+                if (seg_len > 18) {
+                    return false;
+                }
+                if (seg_len > 1 && string::byte_at(raw, seg_start) == 48) {
+                    return false;
+                }
+            }
+            seg_start = i + 1;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// 判断版本号是否为合法 SemVer 2.0.0（与服务端校验规则一致）。
+pub fn is_valid_semver(version: &String) -> Bool {
+    let raw = version.to_string();
+    let n = raw.len();
+    let max_len: Int = MAX_VERSION_LEN;
+    if (n < 1 || n > max_len) {
+        return false;
+    }
+    let plus_pos = string::byte_find(raw, "+");
+    var core_end = n;
+    if (plus_pos >= 0) {
+        core_end = plus_pos;
+    }
+    let dash_pos = string::byte_find(raw, "-");
+    var pre_start = -1;
+    var pre_end = -1;
+    if (dash_pos >= 0 && dash_pos < core_end) {
+        pre_start = dash_pos + 1;
+        pre_end = core_end;
+        core_end = dash_pos;
+    }
+    if (!is_valid_core(&raw, core_end)) {
+        return false;
+    }
+    if (pre_start >= 0) {
+        if (!is_valid_identifier_sequence(&raw, pre_start, pre_end, true)) {
+            return false;
+        }
+    }
+    if (plus_pos >= 0) {
+        let build_start = plus_pos + 1;
+        if (!is_valid_identifier_sequence(&raw, build_start, n, false)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// 从 .tlb 路径解析包名与版本：`<name>.<version>.tlb`。
+pub fn parse_tlb_artifact(tlb_path: &String) -> Result<TlbArtifact, Error> {
+    let p = tlb_path.to_string();
+    let base = path::basename(p);
+    let suffix = ".tlb";
+    if (!base.ends_with(suffix)) {
+        let message = format("invalid tlb filename: {}", base);
+        return err(Error::new(message));
+    }
+    let stem_len = base.len() - 4;
+    let stem_raw = string::byte_slice(base, 0, stem_len);
+    let stem = stem_raw.to_string();
+    let n = stem.len();
+    var i = 0;
+    while (i + 1 < n) {
+        let b = string::byte_at(stem, i);
+        if (b == 46) {
+            let next = string::byte_at(stem, i + 1);
+            if (is_digit_byte(next)) {
+                let name_raw = string::byte_slice(stem, 0, i);
+                let version_raw = string::byte_slice(stem, i + 1, n);
+                if (is_valid_package_name(&name_raw) && is_valid_semver(&version_raw)) {
+                    return ok(TlbArtifact {
+                        name: name_raw,
+                        version: version_raw
+                    });
+                }
+            }
+        }
+        i += 1;
+    }
+    let message = format("cannot parse tlb artifact filename: {}", base);
+    return err(Error::new(message));
+}
+
+// ---- 分片与大小校验 ----
+
+/// 单片原始字节上限。
+pub fn chunk_size() -> Int {
+    let size: Int = CHUNK_SIZE;
+    return size;
+}
+
+/// 按服务端单片上限计算分片数（ceil(size / CHUNK_SIZE)）。
+pub fn chunk_count(size: Int) -> Int {
+    let chunk: Int = CHUNK_SIZE;
+    if (size <= 0) {
+        return 0;
+    }
+    return (size + chunk - 1) / chunk;
+}
+
+/// 校验产物大小是否满足服务端限制（非空、≤ 16 MiB、分片数 ≤ 4096）。
+pub fn validate_artifact_size(size: Int) -> Result<Unit, Error> {
+    let max_bytes: Int = MAX_TLB_BYTES;
+    let max_chunks: Int = MAX_CHUNKS;
+    if (size <= 0) {
+        return err(Error::new("tlb artifact is empty"));
+    }
+    if (size > max_bytes) {
+        let message = format("tlb artifact too large: {} bytes (max {})", size, max_bytes);
+        return err(Error::new(message));
+    }
+    let count = chunk_count(size);
+    if (count > max_chunks) {
+        let message = format("tlb artifact requires too many chunks: {} (max {})", count, max_chunks);
+        return err(Error::new(message));
+    }
+    return ok(());
+}
+
+// ---- 请求构造与输出格式化 ----
+
+/// 判断 `--token` 值是否合法（trim 后非空且不含换行）。
+pub fn is_valid_token(token: &String) -> Bool {
+    let raw = token.to_string();
+    let trimmed = raw.trim();
+    if (trimmed.len() == 0) {
+        return false;
+    }
+    let n = trimmed.len();
+    var i = 0;
+    while (i < n) {
+        let b = string::byte_at(trimmed, i);
+        if (b == 10 || b == 13) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// 构造请求头文本（CRLF 分隔；空 content_type / token 时省略对应头）。
+pub fn request_headers(content_type: &String, token: &String) -> String {
+    let ctype = content_type.to_string();
+    let token_text = token.to_string();
+    var out = "";
+    if (ctype.len() > 0) {
+        out = out + "Content-Type: " + ctype + "\r\n";
+    }
+    if (token_text.len() > 0) {
+        out = out + "Authorization: Bearer " + token_text + "\r\n";
+    }
+    return out;
+}
+
+/// 创建上传会话请求体 JSON 文本。
+pub fn build_create_body(chunk_count: Int) -> String {
+    return format("{{\"chunk_count\":{}}}", chunk_count);
+}
+
+/// 创建上传会话 URL。
+pub fn build_uploads_url(server: &String, name: &String, encoded_version: &String) -> String {
+    let base = server.to_string();
+    let pkg = name.to_string();
+    let version = encoded_version.to_string();
+    return format("{}/api/v1/packages/{}/versions/{}/uploads", base, pkg, version);
+}
+
+/// 上传分片 URL。
+pub fn build_chunk_url(server: &String, upload_id: &String, index: Int) -> String {
+    let base = server.to_string();
+    let id = upload_id.to_string();
+    return format("{}/api/v1/uploads/{}/chunks/{}", base, id, index);
+}
+
+/// 完成上传 URL。
+pub fn build_complete_url(server: &String, upload_id: &String) -> String {
+    let base = server.to_string();
+    let id = upload_id.to_string();
+    return format("{}/api/v1/uploads/{}/complete", base, id);
+}
+
+/// 中止上传会话 URL。
+pub fn build_abort_url(server: &String, upload_id: &String) -> String {
+    let base = server.to_string();
+    let id = upload_id.to_string();
+    return format("{}/api/v1/uploads/{}", base, id);
+}
+
+/// 成功发布的纯文本输出内容。
+pub fn format_push_result(name: &String, version: &String) -> String {
+    let pkg = name.to_string();
+    let ver = version.to_string();
+    return format("pushed {}@{}", pkg, ver);
+}

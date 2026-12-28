@@ -1,17 +1,19 @@
 // Tailor CLI 入口
 //
-// 当前实现 `tailor search <关键词>`、`tailor service get` 与
-// `tailor service set <server_url>` 子命令：
+// 当前实现 `tailor search <关键词>`、`tailor service get`、
+// `tailor service set <server_url>` 与 `tailor push [--token <token>]` 子命令：
 // - 启动时自动确保 ~/.tailor/setting.json 存在（默认填充 server_url）；
 // - 从配置读取服务端地址（缺失或非法时回退默认 https://tailor.tessc.org）；
 // - `service get` 输出当前服务地址一行（已归一化）；
 // - `service set` 校验 http/https 前缀、归一化后更新配置并输出归一化地址一行；
 // - `search` 纯文本输出表头与每个包的 name / latest / version_count / description；
+// - `push` 读取当前目录 tess.toml，定位 dist/ 下的 .tlb 产物并按分片上传接口发布到服务端；
 // - 无匹配输出 no packages found；参数、网络或服务端错误时向 stderr 输出说明并返回 err。
 
 import std::cli;
 import std::fs;
 import "config.tess" as config;
+import "push.tess" as push;
 import "search.tess" as search;
 import plugin::tess_http;
 import plugin::tess_json;
@@ -227,6 +229,98 @@ fn run_search(server: &String, keyword: &String) -> Result<Unit, Error> {
     return render_search_result(&body);
 }
 
+fn abort_upload(server: &String, upload_id: &String, token: &String, timeout_ms: Int) -> Unit {
+    let url = push::build_abort_url(server, upload_id);
+    let empty_type = "";
+    let headers = push::request_headers(&empty_type, token);
+    let result = tess_http::delete(&url, &headers, timeout_ms);
+    match (result) {
+        case ok(_) => {
+            return;
+        }
+        case err(_) => {
+            return;
+        }
+    }
+}
+
+fn run_push(server: &String, token: &String) -> Result<Unit, Error> {
+    let manifest_path = push::manifest_path();
+    if (!fs::exists(manifest_path)) {
+        return err(Error::new("tess.toml not found in current directory"));
+    }
+    let manifest_text = fs::read_text(manifest_path)?;
+    let tlb_path = push::select_artifact_path(&manifest_text)?;
+    if (!fs::exists(tlb_path)) {
+        let missing = format("tlb artifact not found: {}", tlb_path);
+        return err(Error::new(missing));
+    }
+    if (fs::is_dir(tlb_path)) {
+        let dir_error = format("tlb artifact is a directory: {}", tlb_path);
+        return err(Error::new(dir_error));
+    }
+    let artifact = push::parse_tlb_artifact(&tlb_path)?;
+    let file_text = fs::read_text(tlb_path)?;
+    let bytes = tess_http::string_to_bytes(&file_text)?;
+    let size = bytes.len();
+    push::validate_artifact_size(size)?;
+    let chunk_totals = push::chunk_count(size);
+    let server_text = server.to_string();
+    let name_text = artifact.name.to_string();
+    let version_text = artifact.version.to_string();
+    let encoded_version = tess_http::url_encode(&version_text)?;
+    let timeout_ms = tess_http::default_timeout_ms()?;
+    let json_type = "application/json";
+    let create_headers = push::request_headers(&json_type, token);
+    let create_body = push::build_create_body(chunk_totals);
+    let create_url = push::build_uploads_url(&server_text, &name_text, &encoded_version);
+    let create_response = tess_http::post(&create_url, &create_headers, &create_body, timeout_ms)?;
+    let create_status = tess_http::response_status(&create_response)?;
+    let create_response_body = tess_http::response_body(&create_response)?;
+    if (create_status != 201) {
+        return report_http_failure(create_status, &create_response_body);
+    }
+    let upload_id_pointer = "/upload_id";
+    let upload_id = tess_json::json_pointer_get_string(&create_response_body, &upload_id_pointer)?;
+    let upload_id_text = upload_id.to_string();
+    let chunk_size = push::chunk_size();
+    let plain_type = "text/plain";
+    let chunk_headers = push::request_headers(&plain_type, token);
+    var index = 0;
+    while (index < chunk_totals) {
+        let start = index * chunk_size;
+        var end = start + chunk_size;
+        if (end > size) {
+            end = size;
+        }
+        let part = bytes.slice(start, end);
+        let encoded = tess_http::base64_encode(&part)?;
+        let chunk_url = push::build_chunk_url(&server_text, &upload_id_text, index);
+        let chunk_response = tess_http::put(&chunk_url, &chunk_headers, &encoded, timeout_ms)?;
+        let chunk_status = tess_http::response_status(&chunk_response)?;
+        if (chunk_status != 200) {
+            let chunk_body = tess_http::response_body(&chunk_response)?;
+            abort_upload(&server_text, &upload_id_text, token, timeout_ms);
+            return report_http_failure(chunk_status, &chunk_body);
+        }
+        index += 1;
+    }
+    let empty_type = "";
+    let complete_headers = push::request_headers(&empty_type, token);
+    let complete_url = push::build_complete_url(&server_text, &upload_id_text);
+    let empty_body = "";
+    let complete_response = tess_http::put(&complete_url, &complete_headers, &empty_body, timeout_ms)?;
+    let complete_status = tess_http::response_status(&complete_response)?;
+    let complete_response_body = tess_http::response_body(&complete_response)?;
+    if (complete_status != 201) {
+        abort_upload(&server_text, &upload_id_text, token, timeout_ms);
+        return report_http_failure(complete_status, &complete_response_body);
+    }
+    let output = push::format_push_result(&name_text, &version_text);
+    print_line(&output);
+    return ok(());
+}
+
 fn main() -> Result<Unit, Error> {
     let home = ensure_setting_file()?;
     let args = cli::args();
@@ -285,6 +379,29 @@ fn main() -> Result<Unit, Error> {
         }
         let message = "unknown service command";
         return report_usage_error(&message);
+    }
+    let push_command = "push";
+    if (command == push_command) {
+        var token = "";
+        if (args.len() == 4) {
+            let flag = args[2].to_string();
+            let token_flag = "--token";
+            if (flag != token_flag) {
+                let message = "invalid arguments";
+                return report_usage_error(&message);
+            }
+            let candidate = args[3].to_string();
+            if (!push::is_valid_token(&candidate)) {
+                let message = "invalid token: must not be empty";
+                return report_usage_error(&message);
+            }
+            token = candidate.trim();
+        } else if (args.len() != 2) {
+            let message = "invalid arguments";
+            return report_usage_error(&message);
+        }
+        let server = load_server_url(&home);
+        return run_push(&server, &token);
     }
     let message = "unknown command";
     return report_usage_error(&message);
