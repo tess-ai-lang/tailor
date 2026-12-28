@@ -30,7 +30,7 @@ tailor push [--token <token>]
 
 ### 构建与验证
 
-根清单 `tess.toml` 以 `plugin-mode = "static"` 静态链接 `libs/` 中的 `tess.http.0.1.4.tlb` 与 `tess.json.0.1.1.tlb`：
+根清单 `tess.toml` 以 `plugin-mode = "static"` 静态链接 `libs/` 中的 `tess.http.0.2.0.tlb` 与 `tess.json.0.1.1.tlb`：
 
 ```bash
 tessc fmt src tests
@@ -46,6 +46,8 @@ dist/tailor.exe service set http://127.0.0.1:8080
 dist/tailor.exe push [--token secret]
 ```
 
+`tess.http.0.2.0` 支持 `http://` 与 `https://`（HTTPS 由 OpenSSL 3 实现，严格校验证书链与主机名）。Windows 下运行时需要 `libssl-3-x64.dll`、`libcrypto-3-x64.dll`（位于 `tailor.exe` 同目录或 PATH）及 CA 证书库（`SSL_CERT_FILE` 指定，或与 DLL 同目录的 `cert.pem` 等）；`build.ps1` 在构建完成后会自动从 PATH 或常见 OpenSSL / Git for Windows 安装位置定位并复制这两个 DLL 与 `cert.pem` 到输出目录，缺失时报错中止。直接使用 `tessc build` 构建时需自行准备上述运行时文件。
+
 退出码：`0` 成功；`1` 编译/测试失败或命令执行失败；`2` 参数/IO/工具链错误。
 
 ### 目录结构
@@ -54,7 +56,7 @@ dist/tailor.exe push [--token secret]
 tailor/
 ├── VERSION                      # 版本号（0.1.0，与 tess.toml [package].version 一致）
 ├── tess.toml                    # 根工程清单（Tess 应用 + 插件依赖）
-├── build.ps1                    # 构建脚本：校验 libs/*.tlb 平台目标并产出 dist/tailor.exe
+├── build.ps1                    # 构建脚本：校验 libs/*.tlb 平台目标、产出 dist/tailor.exe 并复制 OpenSSL 3 运行时与 CA 证书
 ├── src/
 │   ├── main.tess                # CLI 入口：配置初始化、参数解析、service get/set、search、push 上传流程、HTTP 请求、JSON 解析
 │   ├── config.tess              # 纯逻辑层：配置文件默认内容、路径拼接、URL 校验/归一化、规范配置文本
@@ -75,6 +77,6 @@ tailor/
 ### 已知限制
 
 - 仅实现 `search`、`service get`、`service set` 与 `push` 子命令；服务地址通过 `~/.tailor/setting.json` 配置或 `service set` 修改，除 `push` 的可选 `--token <token>` 外不提供 `--server` / `--json` / `--help` 选项。
-- `push` 仅读取当前目录的 `tess.toml` 与其中声明的 `dist/` 下 `.tlb` 产物；`tess_http` 仅支持 `http://` 明文地址，默认 `https://tailor.tessc.org` 无法直连。
+- `push` 仅读取当前目录的 `tess.toml` 与其中声明的 `dist/` 下 `.tlb` 产物；HTTPS 请求依赖 OpenSSL 3 运行时 DLL 与 CA 证书库（`build.ps1` 构建时自动复制到输出目录；手工构建或移动可执行文件后需自行保证 DLL 位于 exe 同目录或 PATH，并提供 CA 证书或 `SSL_CERT_FILE`）。
 - Windows 下主目录取 `USERPROFILE`，POSIX 下取 `HOME`；两者均未设置时 CLI 返回错误。
 - Windows 下 `std::cli::args()` 按系统 ANSI 代码页返回命令行参数，非 ASCII（如中文）关键词可能无法按 UTF-8 与服务端包名/描述正确匹配；ASCII 关键词不受影响。

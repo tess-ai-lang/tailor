@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 Tailor 是 **Tess 语言包（`.tlb` 插件库）的管理与标准建设方案** 仓库：
 
 - `doc/`：Tess 语言开发手册、L2 插件库项目规范与 Tailor Server API 对接文档（事实上的规则书）。
-- `libs/`：随仓库分发的预构建 Tess 插件库 `.tlb`（`tess.http.0.1.4`、`tess.json.0.1.1`、`tess.thread.0.1.0`、`tess.zip.0.1.1`）。
+- `libs/`：随仓库分发的预构建 Tess 插件库 `.tlb`（`tess.http.0.2.0`、`tess.json.0.1.1`、`tess.thread.0.1.0`、`tess.zip.0.1.1`）。
 - `src/`、`tests/`、`tess.toml`：根工程实现的 `tailor` CLI（Tess 应用，静态链接 `tess.http` / `tess.json`），当前提供 `tailor search <关键词>`、`tailor service get`、`tailor service set <server_url>` 与 `tailor push [--token <token>]` 子命令，`search` 对接 Tailor Server 的包列表/搜索接口，`service get` 输出当前生效的服务地址，`service set` 设置并保存当前服务地址，`push` 读取当前项目 `tess.toml` 定位 `.tlb` 产物并分片上传到服务端。
 
 在此仓库工作，包括按规范编写/维护 Tess 工程与源码、审阅规范文档、管理 `.tlb` 预构建包。
@@ -28,7 +28,8 @@ Tailor 是 **Tess 语言包（`.tlb` 插件库）的管理与标准建设方案*
   - `src/main.tess`：入口层，启动时自动确保 `~/.tailor/setting.json` 存在（不存在则 `std::fs::mkdir` + 写入默认 `server_url: https://tailor.tessc.org`，已存在不覆盖）；读取该 `server_url`（缺失/非法回退默认）；`std::cli::args()` 解析 `search <关键词>`（经 `plugin::tess_http` 请求服务、`plugin::tess_json` 解析响应并输出纯文本表格）、`service get`（输出当前生效服务地址一行，已归一化）、`service set <server_url>`（校验 URL、归一化后更新 `server_url` 并输出归一化地址一行；现有配置为合法 JSON 对象时用 `tess_json::json_pointer_set` 仅更新该字段并保留其它字段，文件缺失或内容非法时用规范 JSON 覆盖写入）与 `push [--token <token>]`（读取当前目录 `tess.toml` → 定位并校验 `.tlb` 产物 → 经 `std::fs::read_text` + `tess_http::string_to_bytes` 取字节 → 分片 Base64 经 `tess_http::post/put/delete` 创建会话/上传分片/完成上传，失败时尽力 `DELETE` 中止会话；成功输出 `pushed <name>@<version>`）。
   - 已确认 CLI 契约：`tailor search <关键词>`、`tailor service get`、`tailor service set <server_url>` 与 `tailor push [--token <token>]`，服务地址来自 `~/.tailor/setting.json` 的 `server_url`（默认 `https://tailor.tessc.org`），纯文本输出；除 `push` 的可选 `--token` 外无 `--server`/`--json`/`--help`。
   - 构建产物 `dist/tailor.exe`（被 `.gitignore` 忽略）。
-- `build.ps1`：CLI 构建脚本（参数 `-OutputDir` 默认 `dist`、`-Platform` 默认宿主平台），校验 `tessc` 与 `tess.toml` 各 `[plugins.*]` 的 `tlb` 存在且 `tlb.json` 的 `target` 与平台匹配，逐步回显命令并执行 `tessc build --plugin-mode=static -o <OutputDir>/tailor[.exe] src/main.tess`，失败即 `throw`。
+- `build.ps1`：CLI 构建脚本（参数 `-OutputDir` 默认 `dist`、`-Platform` 默认宿主平台），校验 `tessc` 与 `tess.toml` 各 `[plugins.*]` 的 `tlb` 存在且 `tlb.json` 的 `target` 与平台匹配，逐步回显命令并执行 `tessc build --plugin-mode=static -o <OutputDir>/tailor[.exe] src/main.tess`，失败即 `throw`；Windows 构建后自动定位并复制 `libssl-3-x64.dll`、`libcrypto-3-x64.dll` 与 CA 证书 `cert.pem` 到输出目录（与 exe 同级），找不到时 `throw`。
+- `tess_http` 0.2.0 支持 `http://` 与 `https://`（HTTPS 由 OpenSSL 3 实现，严格校验证书链与主机名）；运行时依赖上述 OpenSSL 3 DLL（exe 同目录或 PATH）与 CA 证书库（`SSL_CERT_FILE`、DLL 相对目录 `cert.pem` 或 Git for Windows 常见证书路径）。
 - 无 `examples/`；`libs/*.tlb` 为确定性 STORE zip，内含 `tlb.json`、`*.tessabi.json`、`*.h`、`plugin.mb` 与 `src/` 源码；视为预构建上游产物，非任务需要不要改写。
 - `.claude/skills/eazy-rag-*` 为 EAZY.RAG 协作技能；`.mcp.json` 含 RAG 鉴权令牌，被 `.gitignore` 忽略且绝不提交。
 
