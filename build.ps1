@@ -11,7 +11,7 @@
 # step before executing it. Any failure aborts the build.
 # On Windows, copies the OpenSSL 3 runtime DLLs (libssl-3-x64.dll,
 # libcrypto-3-x64.dll) and a CA certificate bundle (cert.pem) next to the built
-# executable, because tess.http 0.2.0 implements HTTPS through OpenSSL 3.
+# executable, because tess.http 0.2.1 implements HTTPS through OpenSSL 3.
 
 param(
     [string]$OutputDir = "dist",

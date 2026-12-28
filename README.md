@@ -30,7 +30,7 @@ tailor push [--token <token>]
 
 ### 构建与验证
 
-根清单 `tess.toml` 以 `plugin-mode = "static"` 静态链接 `libs/` 中的 `tess.http.0.2.0.tlb` 与 `tess.json.0.1.1.tlb`：
+根清单 `tess.toml` 以 `plugin-mode = "static"` 静态链接 `libs/` 中的 `tess.http.0.2.1.tlb` 与 `tess.json.0.1.1.tlb`：
 
 ```bash
 tessc fmt src tests
@@ -46,7 +46,7 @@ dist/tailor.exe service set http://127.0.0.1:8080
 dist/tailor.exe push [--token secret]
 ```
 
-`tess.http.0.2.0` 支持 `http://` 与 `https://`（HTTPS 由 OpenSSL 3 实现，严格校验证书链与主机名）。Windows 下运行时需要 `libssl-3-x64.dll`、`libcrypto-3-x64.dll`（位于 `tailor.exe` 同目录或 PATH）及 CA 证书库（`SSL_CERT_FILE` 指定，或与 DLL 同目录的 `cert.pem` 等）；`build.ps1` 在构建完成后会自动从 PATH 或常见 OpenSSL / Git for Windows 安装位置定位并复制这两个 DLL 与 `cert.pem` 到输出目录，缺失时报错中止。直接使用 `tessc build` 构建时需自行准备上述运行时文件。
+`tess.http.0.2.1` 支持 `http://` 与 `https://`（HTTPS 由 OpenSSL 3 实现，严格校验证书链与主机名）。Windows 下运行时需要 `libssl-3-x64.dll`、`libcrypto-3-x64.dll`（位于 `tailor.exe` 同目录或 PATH）及 CA 证书库（`SSL_CERT_FILE` 指定，或与 DLL 同目录的 `cert.pem` 等）；`build.ps1` 在构建完成后会自动从 PATH 或常见 OpenSSL / Git for Windows 安装位置定位并复制这两个 DLL 与 `cert.pem` 到输出目录，缺失时报错中止。直接使用 `tessc build` 构建时需自行准备上述运行时文件。
 
 退出码：`0` 成功；`1` 编译/测试失败或命令执行失败；`2` 参数/IO/工具链错误。
 
