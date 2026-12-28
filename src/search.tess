@@ -1,10 +1,8 @@
 // Tailor CLI 查询纯逻辑层（无插件 / 平台依赖，可直接单测）
 //
 // 负责 search 子命令的 URL 构造、关键词校验与纯文本输出格式化；
-// 网络请求与 JSON 解析由 main.tess 经 plugin::tess_http / plugin::tess_json 完成。
-
-/// 默认 Tailor Server 地址。
-pub const DEFAULT_SERVER: String = "http://127.0.0.1:8080";
+// 服务地址由入口层从 ~/.tailor/setting.json 读取后传入，网络请求与 JSON 解析
+// 由 main.tess 经 plugin::tess_http / plugin::tess_json 完成。
 
 /// 包列表 / 搜索接口路径。
 pub const PACKAGES_PATH: String = "/api/v1/packages";
@@ -17,13 +15,13 @@ pub fn is_valid_keyword(keyword: &String) -> Bool {
     return keyword.trim().len() > 0;
 }
 
-/// 由已 URL 编码的关键词构造搜索请求 URL。
-pub fn build_search_url(encoded_keyword: &String) -> String {
-    let server: String = DEFAULT_SERVER;
+/// 由服务地址与已 URL 编码的关键词构造搜索请求 URL。
+pub fn build_search_url(server: &String, encoded_keyword: &String) -> String {
+    let base = server.to_string();
     let path: String = PACKAGES_PATH;
     let param: String = QUERY_PARAM;
     let keyword = encoded_keyword.to_string();
-    return format("{}{}?{}={}", server, path, param, keyword);
+    return format("{}{}?{}={}", base, path, param, keyword);
 }
 
 /// 输出表头行。

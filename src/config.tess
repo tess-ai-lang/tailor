@@ -1,0 +1,56 @@
+// Tailor CLI 配置纯逻辑层（无插件依赖，可直接单测）
+//
+// 负责用户配置文件 ~/.tailor/setting.json 的默认内容、路径拼接规则
+// 与服务端 URL 归一化；环境变量读取、文件读写与 JSON 解析由 main.tess 完成。
+
+import std::path;
+import std::string;
+
+/// 默认 Tailor Server 地址。
+pub const DEFAULT_SERVER: String = "https://tailor.tessc.org";
+
+/// 配置目录名（位于用户主目录下）。
+pub const SETTING_DIR_NAME: String = ".tailor";
+
+/// 配置文件名。
+pub const SETTING_FILE_NAME: String = "setting.json";
+
+/// 配置中服务端地址字段名。
+pub const SERVER_URL_KEY: String = "server_url";
+
+/// 默认配置文件内容（2 空格缩进 JSON）。
+pub fn default_setting_text() -> String {
+    let key: String = SERVER_URL_KEY;
+    let server: String = DEFAULT_SERVER;
+    return format("{\n  \"{}\": \"{}\"\n}\n", key, server);
+}
+
+/// 用户主目录下的配置目录路径（~/.tailor）。
+pub fn setting_dir(home: &String) -> String {
+    let base = home.to_string();
+    let dir_name: String = SETTING_DIR_NAME;
+    return path::join(base, dir_name);
+}
+
+/// 配置文件路径（~/.tailor/setting.json）。
+pub fn setting_path(home: &String) -> String {
+    let dir = setting_dir(home);
+    let file_name: String = SETTING_FILE_NAME;
+    return path::join(dir, file_name);
+}
+
+/// 归一化服务端地址：去除首尾空白与尾部斜杠，为空时回退默认地址。
+pub fn normalize_server_url(candidate: &String) -> String {
+    let raw = candidate.to_string();
+    let trimmed = raw.trim();
+    var current = trimmed;
+    while (current.len() > 0 && current.ends_with("/")) {
+        let cut = current.len() - 1;
+        current = string::byte_slice(current, 0, cut);
+    }
+    if (current.len() == 0) {
+        let fallback: String = DEFAULT_SERVER;
+        return fallback;
+    }
+    return current;
+}

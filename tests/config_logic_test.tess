@@ -1,0 +1,38 @@
+import "../src/config.tess" as config;
+
+test "default setting text" {
+    let actual = config::default_setting_text();
+    let expected = "{\n  \"server_url\": \"https://tailor.tessc.org\"\n}\n";
+    assert(actual == expected, "default setting text mismatch");
+}
+
+test "setting paths" {
+    let home = "C:/Users/tester";
+    let dir = config::setting_dir(&home);
+    let expected_dir = "C:/Users/tester/.tailor";
+    assert(dir == expected_dir, "setting dir mismatch");
+    let file = config::setting_path(&home);
+    let expected_file = "C:/Users/tester/.tailor/setting.json";
+    assert(file == expected_file, "setting path mismatch");
+}
+
+test "normalize server url" {
+    let plain = "https://tailor.tessc.org";
+    assert(config::normalize_server_url(&plain) == plain, "plain url should be unchanged");
+    let padded = "  https://tailor.tessc.org/  ";
+    assert(config::normalize_server_url(&padded) == plain, "padded url should be trimmed");
+    let trailing = "https://tailor.tessc.org///";
+    assert(config::normalize_server_url(&trailing) == plain, "trailing slashes should be stripped");
+    let local = "http://127.0.0.1:8080";
+    assert(config::normalize_server_url(&local) == local, "local url should be unchanged");
+}
+
+test "normalize empty server url falls back to default" {
+    let empty = "";
+    let default_url = "https://tailor.tessc.org";
+    assert(config::normalize_server_url(&empty) == default_url, "empty should fall back to default");
+    let blanks = "   ";
+    assert(config::normalize_server_url(&blanks) == default_url, "blank should fall back to default");
+    let slashes = "///";
+    assert(config::normalize_server_url(&slashes) == default_url, "slash-only should fall back to default");
+}

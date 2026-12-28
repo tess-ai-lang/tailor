@@ -1,14 +1,98 @@
 // Tailor CLI 入口
 //
 // 当前仅实现 `tailor search <关键词>` 子命令：
-// - 固定请求默认 Tailor Server（http://127.0.0.1:8080）的包列表/搜索接口；
+// - 启动时自动确保 ~/.tailor/setting.json 存在（默认填充 server_url）；
+// - 从配置读取服务端地址（缺失或非法时回退默认 https://tailor.tessc.org）；
 // - 纯文本输出表头与每个包的 name / latest / version_count / description；
 // - 无匹配输出 no packages found；参数、网络或服务端错误时向 stderr 输出说明并返回 err。
 
 import std::cli;
+import std::fs;
+import "config.tess" as config;
 import "search.tess" as search;
 import plugin::tess_http;
 import plugin::tess_json;
+
+fn non_empty_env(name: &String) -> String? {
+    let key = name.to_string();
+    let value = cli::env(key);
+    match (value) {
+        case some(text) => {
+            let raw = text.to_string();
+            let trimmed = raw.trim();
+            if (trimmed.len() > 0) {
+                return some(trimmed);
+            }
+            return none;
+        }
+        case none => {
+            return none;
+        }
+    }
+}
+
+fn home_dir() -> Result<String, Error> {
+    let windows_key = "USERPROFILE";
+    let user_profile = non_empty_env(&windows_key);
+    match (user_profile) {
+        case some(profile) => {
+            return ok(profile.to_string());
+        }
+        case none => {
+            let posix_key = "HOME";
+            let home = non_empty_env(&posix_key);
+            match (home) {
+                case some(home_value) => {
+                    return ok(home_value.to_string());
+                }
+                case none => {
+                    return err(Error::new("cannot determine home directory: USERPROFILE/HOME not set"));
+                }
+            }
+        }
+    }
+}
+
+fn ensure_setting_file() -> Result<String, Error> {
+    let home = home_dir()?;
+    let dir = config::setting_dir(&home);
+    if (!fs::exists(dir)) {
+        fs::mkdir(dir)?;
+    }
+    let file = config::setting_path(&home);
+    if (!fs::exists(file)) {
+        let content = config::default_setting_text();
+        fs::write_text(file, content)?;
+    }
+    return ok(home);
+}
+
+fn load_server_url(home: &String) -> String {
+    let default_url: String = config::DEFAULT_SERVER;
+    let file = config::setting_path(home);
+    if (!fs::exists(file)) {
+        return default_url;
+    }
+    let read_result = fs::read_text(file);
+    match (read_result) {
+        case ok(content) => {
+            let text = content.to_string();
+            let pointer = "/server_url";
+            let extracted = tess_json::json_pointer_get_string(&text, &pointer);
+            match (extracted) {
+                case ok(value) => {
+                    return config::normalize_server_url(&value);
+                }
+                case err(_) => {
+                    return default_url;
+                }
+            }
+        }
+        case err(_) => {
+            return default_url;
+        }
+    }
+}
 
 fn report_usage_error(message: &String) -> Result<Unit, Error> {
     let note = message.to_string();
@@ -83,10 +167,10 @@ fn render_search_result(body: &String) -> Result<Unit, Error> {
     return ok(());
 }
 
-fn run_search(keyword: &String) -> Result<Unit, Error> {
+fn run_search(server: &String, keyword: &String) -> Result<Unit, Error> {
     let text = keyword.to_string();
     let encoded = tess_http::url_encode(&text)?;
-    let url = search::build_search_url(&encoded);
+    let url = search::build_search_url(server, &encoded);
     let headers = "";
     let timeout_ms = tess_http::default_timeout_ms()?;
     let response = tess_http::get(&url, &headers, timeout_ms)?;
@@ -99,6 +183,7 @@ fn run_search(keyword: &String) -> Result<Unit, Error> {
 }
 
 fn main() -> Result<Unit, Error> {
+    let home = ensure_setting_file()?;
     let args = cli::args();
     if (args.len() < 2) {
         let message = "missing command";
@@ -119,5 +204,6 @@ fn main() -> Result<Unit, Error> {
         let message = "keyword must not be empty";
         return report_usage_error(&message);
     }
-    return run_search(&keyword);
+    let server = load_server_url(&home);
+    return run_search(&server, &keyword);
 }
