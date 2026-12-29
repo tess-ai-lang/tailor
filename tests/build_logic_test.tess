@@ -1,0 +1,164 @@
+import "../src/build.tess" as build;
+
+fn expect_plan(text: String, windows_host: Bool) -> build::BuildPlan {
+    match (build::plan_build(&text, windows_host)) {
+        case ok(plan) => {
+            return plan;
+        }
+        case err(e) => {
+            panic(format("unexpected build plan error: {}", e.message));
+            return build::BuildPlan {
+                source: "",
+                plugin_mode: "",
+                output: "",
+                pass_plugin_mode: false
+            };
+        }
+    }
+}
+
+fn expect_plan_err(text: String, windows_host: Bool) -> String {
+    match (build::plan_build(&text, windows_host)) {
+        case ok(_) => {
+            panic("expected build plan error");
+            return "";
+        }
+        case err(e) => {
+            return e.message;
+        }
+    }
+}
+
+test "host app plan on windows" {
+    let manifest = "[package]\nname = \"tailor\"\nversion = \"0.1.0\"\n\n[build]\nplugin-mode = \"static\"\n\n[plugins.tess_http]\ntlb = \"libs/tess.http.0.2.1.tlb\"\n";
+    let plan = expect_plan(manifest, true);
+    let expected_source = "src/main.tess";
+    assert(plan.source == expected_source, "host source mismatch");
+    let expected_mode = "static";
+    assert(plan.plugin_mode == expected_mode, "host mode mismatch");
+    let expected_output = "dist/tailor.exe";
+    assert(plan.output == expected_output, "host windows output mismatch");
+}
+
+test "host app plan on posix" {
+    let manifest = "[package]\nname = \"tailor\"\nversion = \"0.1.0\"\n\n[build]\nplugin-mode = \"static\"\n";
+    let plan = expect_plan(manifest, false);
+    let expected_output = "dist/tailor";
+    assert(plan.output == expected_output, "host posix output mismatch");
+    assert(plan.pass_plugin_mode, "explicit plugin mode should be passed");
+}
+
+test "host app defaults to static" {
+    let manifest = "[package]\nname = \"tailor\"\nversion = \"0.1.0\"\n";
+    let plan = expect_plan(manifest, true);
+    let expected_mode = "static";
+    assert(plan.plugin_mode == expected_mode, "default host mode should be static");
+    let expected_source = "src/main.tess";
+    assert(plan.source == expected_source, "default host source mismatch");
+    assert(!plan.pass_plugin_mode, "host app without plugins should omit --plugin-mode");
+}
+
+test "host app without plugins omits plugin mode flag" {
+    let manifest = "[package]\nname = \"hello\"\nversion = \"0.1.0\"\n";
+    let plan = expect_plan(manifest, true);
+    let args = build::build_args(&plan);
+    assert(args.len() == 4, "args with no plugins length mismatch");
+    let expected0 = "build";
+    assert(args[0] == expected0, "no-plugin arg 0 mismatch");
+    let expected1 = "-o";
+    assert(args[1] == expected1, "no-plugin arg 1 mismatch");
+    let expected2 = "dist/hello.exe";
+    assert(args[2] == expected2, "no-plugin arg 2 mismatch");
+    let expected3 = "src/main.tess";
+    assert(args[3] == expected3, "no-plugin arg 3 mismatch");
+    let command = build::format_command(&plan);
+    let expected_command = "tessc build -o dist/hello.exe src/main.tess";
+    assert(command == expected_command, "no-plugin command mismatch");
+}
+
+test "plugin library plan defaults to dynamic" {
+    let manifest = "[package]\nname = \"tess_thread\"\nversion = \"0.1.0\"\n\n[lib]\nkind = \"cdylib\"\nroot = \"src/thread/tess.thread.tess\"\nabi = \"c\"\nabi-version = 1\n\n[plugins.tess_thread]\ntlb = \"dist/tess.thread.0.1.0.tlb\"\n";
+    let plan = expect_plan(manifest, true);
+    let expected_source = "src/thread/tess.thread.tess";
+    assert(plan.source == expected_source, "plugin source mismatch");
+    let expected_mode = "dynamic";
+    assert(plan.plugin_mode == expected_mode, "default plugin mode should be dynamic");
+    let expected_output = "dist/tess.thread.0.1.0.tlb";
+    assert(plan.output == expected_output, "plugin output mismatch");
+}
+
+test "plugin library explicit dynamic mode" {
+    let manifest = "[package]\nname = \"tess_thread\"\nversion = \"1.2.3\"\n\n[lib]\nroot = \"src/thread/tess.thread.tess\"\n\n[build]\nplugin-mode = \"dynamic\"\n";
+    let plan = expect_plan(manifest, false);
+    let expected_output = "dist/tess.thread.1.2.3.tlb";
+    assert(plan.output == expected_output, "explicit dynamic output mismatch");
+    let expected_source = "src/thread/tess.thread.tess";
+    assert(plan.source == expected_source, "explicit dynamic source mismatch");
+}
+
+test "manifest comments and crlf" {
+    let manifest = "# comment\r\n[package]\r\nname = \"tailor\" # package\r\nversion = \"0.1.0\"\r\n\r\n[build] # build settings\r\nplugin-mode = \"static\" # mode\r\n";
+    let plan = expect_plan(manifest, true);
+    let expected_output = "dist/tailor.exe";
+    assert(plan.output == expected_output, "crlf output mismatch");
+    let expected_mode = "static";
+    assert(plan.plugin_mode == expected_mode, "crlf mode mismatch");
+}
+
+test "missing package name fails" {
+    let manifest = "[build]\nplugin-mode = \"static\"\n";
+    let message = expect_plan_err(manifest, true);
+    let expected = "package name not found in tess.toml";
+    assert(message == expected, "missing package name message mismatch");
+}
+
+test "plugin library missing version fails" {
+    let manifest = "[package]\nname = \"tess_thread\"\n\n[lib]\nroot = \"src/thread/tess.thread.tess\"\n";
+    let message = expect_plan_err(manifest, true);
+    let expected = "package version not found in tess.toml";
+    assert(message == expected, "missing version message mismatch");
+}
+
+test "invalid plugin mode fails" {
+    let manifest = "[package]\nname = \"tailor\"\nversion = \"0.1.0\"\n\n[build]\nplugin-mode = \"hybrid\"\n";
+    let message = expect_plan_err(manifest, true);
+    let expected = "invalid plugin-mode in tess.toml: hybrid";
+    assert(message == expected, "invalid mode message mismatch");
+}
+
+test "validate plugin mode" {
+    let static_mode = "static";
+    assert(build::is_valid_plugin_mode(&static_mode), "static should be valid");
+    let dynamic_mode = "dynamic";
+    assert(build::is_valid_plugin_mode(&dynamic_mode), "dynamic should be valid");
+    let bad_mode = "hybrid";
+    assert(!build::is_valid_plugin_mode(&bad_mode), "hybrid should be invalid");
+    let empty = "";
+    assert(!build::is_valid_plugin_mode(&empty), "empty mode should be invalid");
+}
+
+test "build args and command" {
+    let manifest = "[package]\nname = \"tailor\"\nversion = \"0.1.0\"\n\n[build]\nplugin-mode = \"static\"\n\n[plugins.tess_http]\ntlb = \"libs/tess.http.0.2.1.tlb\"\n";
+    let plan = expect_plan(manifest, true);
+    let args = build::build_args(&plan);
+    assert(args.len() == 5, "args length mismatch");
+    let expected0 = "build";
+    let expected1 = "--plugin-mode=static";
+    let expected2 = "-o";
+    let expected3 = "dist/tailor.exe";
+    let expected4 = "src/main.tess";
+    assert(args[0] == expected0, "arg 0 mismatch");
+    assert(args[1] == expected1, "arg 1 mismatch");
+    assert(args[2] == expected2, "arg 2 mismatch");
+    assert(args[3] == expected3, "arg 3 mismatch");
+    assert(args[4] == expected4, "arg 4 mismatch");
+    let command = build::format_command(&plan);
+    let expected_command = "tessc build --plugin-mode=static -o dist/tailor.exe src/main.tess";
+    assert(command == expected_command, "command mismatch");
+}
+
+test "manifest path" {
+    let actual = build::manifest_path();
+    let expected = "tess.toml";
+    assert(actual == expected, "manifest path mismatch");
+}

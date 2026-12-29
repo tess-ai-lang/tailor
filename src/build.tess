@@ -1,0 +1,345 @@
+// Tailor CLI 构建纯逻辑层（无插件 / 平台依赖，可直接单测）
+//
+// 负责读取 tess.toml 的最小 TOML 扫描（[package].name/version、
+// [build].plugin-mode、[lib].root）、按宿主应用 / 插件库自动组织
+// tessc build 的源码、plugin-mode、输出路径与参数，以及命令回显与结果格式化；
+// 文件读写、平台判定与进程调用由 main.tess 经 std::fs / std::cli / std::process 完成。
+
+import std::string;
+
+/// 当前项目清单文件名。
+pub const MANIFEST_PATH: String = "tess.toml";
+
+/// 宿主应用约定入口源码。
+pub const HOST_ENTRY_SOURCE: String = "src/main.tess";
+
+/// 产物输出目录。
+pub const DIST_DIR: String = "dist";
+
+/// 宿主应用缺省 plugin-mode。
+pub const DEFAULT_HOST_MODE: String = "static";
+
+/// 插件库缺省 plugin-mode。
+pub const DEFAULT_LIB_MODE: String = "dynamic";
+
+/// 构建计划（入口源码、插件模式与产物路径）。
+pub struct BuildPlan {
+    pub source: String,
+    pub plugin_mode: String,
+    pub output: String,
+    pub pass_plugin_mode: Bool,
+}
+
+struct ManifestFields {
+    package_name: String,
+    package_version: String,
+    plugin_mode: String,
+    lib_root: String,
+    has_plugins: Bool,
+}
+
+// ---- 最小 TOML 扫描 ----
+
+/// 去掉行内注释（引号内的 `#` 不视为注释）并 trim。
+fn strip_comment(line: &String) -> String {
+    let raw = line.to_string();
+    let n = raw.len();
+    var in_string = false;
+    var escaped = false;
+    var i = 0;
+    while (i < n) {
+        let b = string::byte_at(raw, i);
+        if (in_string) {
+            if (escaped) {
+                escaped = false;
+            } else if (b == 92) {
+                escaped = true;
+            } else if (b == 34) {
+                in_string = false;
+            }
+        } else if (b == 34) {
+            in_string = true;
+        } else if (b == 35) {
+            let cut = string::byte_slice(raw, 0, i);
+            return cut.trim();
+        }
+        i += 1;
+    }
+    return raw.trim();
+}
+
+/// 解析已 trim 的双引号 basic string（支持常见转义）。
+fn parse_basic_string(raw: &String) -> String {
+    let text = raw.to_string();
+    let n = text.len();
+    if (n < 2) {
+        return "";
+    }
+    let first = string::byte_at(text, 0);
+    let last = string::byte_at(text, n - 1);
+    if (first != 34 || last != 34) {
+        return "";
+    }
+    var out = "";
+    var i = 1;
+    while (i < n - 1) {
+        let b = string::byte_at(text, i);
+        if (b == 92 && i + 1 < n - 1) {
+            let next = string::byte_at(text, i + 1);
+            if (next == 34) {
+                out = out + "\"";
+                i += 2;
+            } else if (next == 92) {
+                out = out + "\\";
+                i += 2;
+            } else if (next == 110) {
+                out = out + "\n";
+                i += 2;
+            } else if (next == 116) {
+                out = out + "\t";
+                i += 2;
+            } else if (next == 114) {
+                out = out + "\r";
+                i += 2;
+            } else {
+                out = out + "\\";
+                i += 1;
+            }
+        } else {
+            let piece = string::byte_slice(text, i, i + 1);
+            out = out + piece;
+            i += 1;
+        }
+    }
+    return out;
+}
+
+/// 在单行中读取 `key = "string"` 的值；不匹配或非字符串时返回 none。
+fn value_for_key(line: &String, key: &String) -> String? {
+    let raw = line.to_string();
+    let wanted = key.to_string();
+    let eq = string::byte_find(raw, "=");
+    if (eq < 0) {
+        return none;
+    }
+    let left_raw = string::byte_slice(raw, 0, eq);
+    let left = left_raw.trim();
+    if (left != wanted) {
+        return none;
+    }
+    let right_raw = string::byte_slice(raw, eq + 1, raw.len());
+    let right = right_raw.trim();
+    if (right.len() < 2) {
+        return none;
+    }
+    let quote = string::byte_at(right, 0);
+    if (quote != 34) {
+        return none;
+    }
+    let parsed = parse_basic_string(&right);
+    return some(parsed);
+}
+
+fn parse_fields(text: &String) -> ManifestFields {
+    let raw = text.to_string();
+    let n = raw.len();
+    var package_name = "";
+    var package_version = "";
+    var plugin_mode = "";
+    var lib_root = "";
+    var has_plugins = false;
+    var section = "";
+    var pos = 0;
+    while (pos <= n) {
+        var lf = pos;
+        while (lf < n && string::byte_at(raw, lf) != 10) {
+            lf += 1;
+        }
+        let line_raw = string::byte_slice(raw, pos, lf);
+        pos = lf + 1;
+        let cleaned = strip_comment(&line_raw);
+        if (cleaned.len() > 0) {
+            let first_byte = string::byte_at(cleaned, 0);
+            let last_index = cleaned.len() - 1;
+            let last_byte = string::byte_at(cleaned, last_index);
+            if (first_byte == 91 && last_byte == 93 && cleaned.len() > 1) {
+                let inner_raw = string::byte_slice(cleaned, 1, last_index);
+                section = inner_raw.trim();
+                let plugin_prefix = "plugins.";
+                if (section.starts_with(plugin_prefix)) {
+                    has_plugins = true;
+                }
+            } else if (section == "package") {
+                let name_key = "name";
+                let found_name = value_for_key(&cleaned, &name_key);
+                if (found_name.is_some()) {
+                    let name_value = found_name.unwrap();
+                    package_name = name_value.to_string();
+                }
+                let version_key = "version";
+                let found_version = value_for_key(&cleaned, &version_key);
+                if (found_version.is_some()) {
+                    let version_value = found_version.unwrap();
+                    package_version = version_value.to_string();
+                }
+            } else if (section == "build") {
+                let mode_key = "plugin-mode";
+                let found_mode = value_for_key(&cleaned, &mode_key);
+                if (found_mode.is_some()) {
+                    let mode_value = found_mode.unwrap();
+                    plugin_mode = mode_value.to_string();
+                }
+            } else if (section == "lib") {
+                let root_key = "root";
+                let found_root = value_for_key(&cleaned, &root_key);
+                if (found_root.is_some()) {
+                    let root_value = found_root.unwrap();
+                    lib_root = root_value.to_string();
+                }
+            }
+        }
+    }
+    return ManifestFields {
+        package_name: package_name,
+        package_version: package_version,
+        plugin_mode: plugin_mode,
+        lib_root: lib_root,
+        has_plugins: has_plugins
+    };
+}
+
+// ---- 构建计划 ----
+
+/// 判断 plugin-mode 是否合法（仅 static / dynamic）。
+pub fn is_valid_plugin_mode(mode: &String) -> Bool {
+    let raw = mode.to_string();
+    let static_mode: String = "static";
+    let dynamic_mode: String = "dynamic";
+    if (raw == static_mode) {
+        return true;
+    }
+    if (raw == dynamic_mode) {
+        return true;
+    }
+    return false;
+}
+
+/// 将包名中的 `_` 替换为 `.`（如 `tess_thread` -> `tess.thread`）。
+fn dotted_package_name(name: &String) -> String {
+    let raw = name.to_string();
+    let n = raw.len();
+    var out = "";
+    var i = 0;
+    while (i < n) {
+        let b = string::byte_at(raw, i);
+        if (b == 95) {
+            out = out + ".";
+        } else {
+            let piece = string::byte_slice(raw, i, i + 1);
+            out = out + piece;
+        }
+        i += 1;
+    }
+    return out;
+}
+
+/// 按 tess.toml 生成构建计划。
+///
+/// 存在 `[lib].root` 视为插件库：源为 root、缺省 dynamic、
+/// 产物 `dist/<包名点分>.<version>.tlb`；否则视为宿主应用：
+/// 源为 `src/main.tess`、缺省 static、产物 `dist/<包名>[.exe]`。
+pub fn plan_build(manifest_text: &String, windows_host: Bool) -> Result<BuildPlan, Error> {
+    let text = manifest_text.to_string();
+    let fields = parse_fields(&text);
+    let name = fields.package_name.to_string();
+    if (name.len() == 0) {
+        return err(Error::new("package name not found in tess.toml"));
+    }
+    var mode = fields.plugin_mode.to_string();
+    if (mode.len() > 0) {
+        if (!is_valid_plugin_mode(&mode)) {
+            let message = format("invalid plugin-mode in tess.toml: {}", mode);
+            return err(Error::new(message));
+        }
+    }
+    let lib_root = fields.lib_root.to_string();
+    let dist: String = DIST_DIR;
+    if (lib_root.len() > 0) {
+        let version = fields.package_version.to_string();
+        if (version.len() == 0) {
+            return err(Error::new("package version not found in tess.toml"));
+        }
+        if (mode.len() == 0) {
+            let lib_default: String = DEFAULT_LIB_MODE;
+            mode = lib_default;
+        }
+        let dotted = dotted_package_name(&name);
+        let output = format("{}/{}.{}.tlb", dist, dotted, version);
+        return ok(BuildPlan {
+            source: lib_root,
+            plugin_mode: mode,
+            output: output,
+            pass_plugin_mode: true
+        });
+    }
+    var pass_mode = false;
+    if (mode.len() > 0) {
+        pass_mode = true;
+    } else if (fields.has_plugins) {
+        let host_default: String = DEFAULT_HOST_MODE;
+        mode = host_default;
+        pass_mode = true;
+    } else {
+        let host_default: String = DEFAULT_HOST_MODE;
+        mode = host_default;
+    }
+    let source: String = HOST_ENTRY_SOURCE;
+    var output = "";
+    if (windows_host) {
+        output = format("{}/{}.exe", dist, name);
+    } else {
+        output = format("{}/{}", dist, name);
+    }
+    return ok(BuildPlan {
+        source: source,
+        plugin_mode: mode,
+        output: output,
+        pass_plugin_mode: pass_mode
+    });
+}
+
+/// 生成传给 `tessc` 的参数列表：`build --plugin-mode=<mode> -o <output> <source>`。
+pub fn build_args(plan: &BuildPlan) -> [String] {
+    let mode = plan.plugin_mode.to_string();
+    let output = plan.output.to_string();
+    let source = plan.source.to_string();
+    let subcommand: String = "build";
+    let mode_flag = format("--plugin-mode={}", mode);
+    let output_flag: String = "-o";
+    var args: [String] = [];
+    args.push(subcommand);
+    if (plan.pass_plugin_mode) {
+        args.push(mode_flag);
+    }
+    args.push(output_flag);
+    args.push(output);
+    args.push(source);
+    return args;
+}
+
+/// 回显用的完整命令文本。
+pub fn format_command(plan: &BuildPlan) -> String {
+    let mode = plan.plugin_mode.to_string();
+    let output = plan.output.to_string();
+    let source = plan.source.to_string();
+    if (plan.pass_plugin_mode) {
+        return format("tessc build --plugin-mode={} -o {} {}", mode, output, source);
+    }
+    return format("tessc build -o {} {}", output, source);
+}
+
+/// 当前目录清单路径。
+pub fn manifest_path() -> String {
+    let name: String = MANIFEST_PATH;
+    return name;
+}

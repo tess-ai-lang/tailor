@@ -3,10 +3,11 @@
 // 当前实现 `tailor search <关键词>`、`tailor service get`、
 // `tailor service set <server_url>`、`tailor token get`、
 // `tailor token set <token>`、`tailor push [--token <token>]`、
-// `tailor install <package> <version>` 与 `tailor version` 子命令：
+// `tailor install <package> <version>`、`tailor build` 与 `tailor version` 子命令：
 // - 启动时自动确保 ~/.tailor/setting.json 存在（默认填充 server_url）；
 // - 从配置读取服务端地址（缺失或非法时回退默认 https://tailor.tessc.org）；
 // - `version` 输出当前版本号一行；
+// - `build` 读取当前目录 tess.toml 自动组织参数调用 tessc 构建；
 // - `service get` 输出当前服务地址一行（已归一化）；
 // - `service set` 校验 http/https 前缀、归一化后更新配置并输出归一化地址一行；
 // - `token get` 输出配置中访问令牌一行（未配置时为空行）；
@@ -19,6 +20,8 @@
 
 import std::cli;
 import std::fs;
+import std::process;
+import "build.tess" as build;
 import "config.tess" as config;
 import "install.tess" as install;
 import "push.tess" as push;
@@ -490,6 +493,60 @@ fn run_install(server: &String, home: &String, package: &String, version: &Strin
     return ok(());
 }
 
+fn host_is_windows() -> Bool {
+    let key = "OS";
+    let value = cli::env(key);
+    match (value) {
+        case some(text) => {
+            let os_name = text.to_string();
+            let windows_name = "Windows_NT";
+            return os_name == windows_name;
+        }
+        case none => {
+            return false;
+        }
+    }
+}
+
+fn run_build() -> Result<Unit, Error> {
+    let manifest = build::manifest_path();
+    if (!fs::exists(manifest)) {
+        return err(Error::new("tess.toml not found in current directory"));
+    }
+    let manifest_text = fs::read_text(manifest)?;
+    let windows_host = host_is_windows();
+    let plan = build::plan_build(&manifest_text, windows_host)?;
+    let source = plan.source.to_string();
+    if (!fs::exists(source)) {
+        let missing = format("source file not found: {}", source);
+        return err(Error::new(missing));
+    }
+    let dist_dir: String = build::DIST_DIR;
+    if (!fs::exists(dist_dir)) {
+        fs::mkdir(dist_dir)?;
+    }
+    let command = build::format_command(&plan);
+    let echo = format("> {}", command);
+    print_line(&echo);
+    let args = build::build_args(&plan);
+    let program: String = "tessc";
+    let output = process::run(program, args)?;
+    let stdout_text = output.stdout.to_string();
+    if (stdout_text.len() > 0) {
+        print(stdout_text);
+    }
+    let stderr_text = output.stderr.to_string();
+    if (stderr_text.len() > 0) {
+        eprint(stderr_text);
+    }
+    let exit_code = output.code;
+    if (exit_code != 0) {
+        let message = format("tessc build failed with exit code {}", exit_code);
+        return err(Error::new(message));
+    }
+    return ok(());
+}
+
 fn main() -> Result<Unit, Error> {
     let home = ensure_setting_file()?;
     let args = cli::args();
@@ -636,6 +693,14 @@ fn main() -> Result<Unit, Error> {
         }
         let server = load_server_url(&home);
         return run_install(&server, &home, &package, &version);
+    }
+    let build_command = "build";
+    if (command == build_command) {
+        if (args.len() != 2) {
+            let message = "invalid arguments";
+            return report_usage_error(&message);
+        }
+        return run_build();
     }
     let version_command = "version";
     if (command == version_command) {

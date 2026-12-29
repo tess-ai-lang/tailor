@@ -1,7 +1,7 @@
 import "../src/search.tess" as search;
 
 test "usage text" {
-    let expected = "usage: tailor search <keyword>\n       tailor service get\n       tailor service set <server_url>\n       tailor token get\n       tailor token set <token>\n       tailor push [--token <token>]\n       tailor install <package> <version>\n       tailor version";
+    let expected = "usage: tailor search <keyword>\n       tailor service get\n       tailor service set <server_url>\n       tailor token get\n       tailor token set <token>\n       tailor push [--token <token>]\n       tailor install <package> <version>\n       tailor build\n       tailor version";
     let actual = search::usage_text();
     assert(actual == expected, "usage text mismatch");
 }
