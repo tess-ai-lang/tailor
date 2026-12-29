@@ -4,7 +4,7 @@
 // 版本号需与仓库根 VERSION 及 tess.toml 的 [package].version 保持人工一致。
 
 /// 当前 Tailor CLI 版本号。
-pub const VERSION: String = "0.1.0";
+pub const VERSION: String = "0.1.2";
 
 /// `version` 的纯文本输出内容：仅当前版本号。
 pub fn format_version() -> String {

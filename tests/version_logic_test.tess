@@ -2,13 +2,13 @@ import "../src/version.tess" as version;
 
 test "format version" {
     let actual = version::format_version();
-    let expected = "0.1.0";
+    let expected = "0.1.2";
     assert(actual == expected, "version output mismatch");
 }
 
 test "version constant is not empty" {
     let current: String = version::VERSION;
     assert(current.len() > 0, "version constant must not be empty");
-    let expected = "0.1.0";
+    let expected = "0.1.2";
     assert(current == expected, "version constant mismatch");
 }
