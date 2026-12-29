@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 Tailor 是 **Tess 语言包（`.tlb` 插件库）的管理与标准建设方案** 仓库：
 
 - `doc/`：Tess 语言开发手册、L2 插件库项目规范与 Tailor Server API 对接文档（事实上的规则书）。
-- `libs/`：随仓库分发的预构建 Tess 插件库 `.tlb`（`tess.http.0.2.0`、`tess.json.0.1.1`、`tess.thread.0.1.0`、`tess.zip.0.1.1`）。
+- `libs/`：随仓库分发的预构建 Tess 插件库 `.tlb`（`tess.http.0.2.1`、`tess.json.0.1.1`、`tess.thread.0.1.0`、`tess.zip.0.1.1`）。
 - `src/`、`tests/`、`tess.toml`：根工程实现的 `tailor` CLI（Tess 应用，静态链接 `tess.http` / `tess.json`），当前提供 `tailor search <关键词>`、`tailor service get`、`tailor service set <server_url>`、`tailor token get`、`tailor token set <token>`、`tailor push [--token <token>]`、`tailor install <package> <version>` 与 `tailor version` 子命令，`search` 对接 Tailor Server 的包列表/搜索接口，`service get` 输出当前生效的服务地址，`service set` 设置并保存当前服务地址，`token get` 输出配置中的访问令牌，`token set` 设置并保存访问令牌，`push` 读取当前项目 `tess.toml` 定位 `.tlb` 产物并分片上传到服务端（未传 `--token` 时默认使用配置中的令牌），`install` 检查当前项目 `tess.toml` 后下载 `.tlb` 到 `~/.tailor/plugins/<package>/<version>/` 并更新清单设置，`version` 输出当前版本号。
 
 在此仓库工作，包括按规范编写/维护 Tess 工程与源码、审阅规范文档、管理 `.tlb` 预构建包。
@@ -32,7 +32,7 @@ Tailor 是 **Tess 语言包（`.tlb` 插件库）的管理与标准建设方案*
   - 已知限制：`install` 写入的 `tess.toml` 全局插件目录约定（`[package].plugins_dir = "~/.tailor/plugins/"` 与 `[plugins.<alias>].tlb = "<package>/<version>/<package>.<version>.tlb"`）需后续 `tessc` 适配；当前 `tessc 0.6.21` 忽略 `[package].plugins_dir`，且 `[plugins.*].tlb` 须为相对清单目录、不含 `..` 的现有文件，不展开 `~`。版本号变更时需人工同步 `VERSION`、`tess.toml` 的 `[package].version` 与 `src/version.tess` 的 `VERSION`。
   - 构建产物 `dist/tailor.exe`（被 `.gitignore` 忽略）。
 - `build.ps1`：CLI 构建脚本（参数 `-OutputDir` 默认 `dist`、`-Platform` 默认宿主平台），校验 `tessc` 与 `tess.toml` 各 `[plugins.*]` 的 `tlb` 存在且 `tlb.json` 的 `target` 与平台匹配，逐步回显命令并执行 `tessc build --plugin-mode=static -o <OutputDir>/tailor[.exe] src/main.tess`，失败即 `throw`；Windows 构建后自动定位并复制 `libssl-3-x64.dll`、`libcrypto-3-x64.dll` 与 CA 证书 `cert.pem` 到输出目录（与 exe 同级），找不到时 `throw`。
-- `tess_http` 0.2.0 支持 `http://` 与 `https://`（HTTPS 由 OpenSSL 3 实现，严格校验证书链与主机名）；运行时依赖上述 OpenSSL 3 DLL（exe 同目录或 PATH）与 CA 证书库（`SSL_CERT_FILE`、DLL 相对目录 `cert.pem` 或 Git for Windows 常见证书路径）。
+- `tess_http` 0.2.1 支持 `http://` 与 `https://`（HTTPS 由 OpenSSL 3 实现，严格校验证书链与主机名）；运行时依赖上述 OpenSSL 3 DLL（exe 同目录或 PATH）与 CA 证书库（`SSL_CERT_FILE`、DLL 相对目录 `cert.pem` 或 Git for Windows 常见证书路径）。0.2.1 修复 TLS/网络层 C `int` 返回值零扩展（`SSL_read`/`SSL_write`/`send`/`recv` 失败 `-1` 误当长度导致崩溃）、增加读写越界防护，Windows 非阻塞 `connect` 同时监听 `writefds`/`exceptfds` 快速报告真实错误，并对多地址连接施加总超时预算。
 - 无 `examples/`；`libs/*.tlb` 为确定性 STORE zip，内含 `tlb.json`、`*.tessabi.json`、`*.h`、`plugin.mb` 与 `src/` 源码；视为预构建上游产物，非任务需要不要改写。
 - `.claude/skills/eazy-rag-*` 为 EAZY.RAG 协作技能；`.mcp.json` 含 RAG 鉴权令牌，被 `.gitignore` 忽略且绝不提交。
 
