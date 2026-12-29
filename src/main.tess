@@ -420,23 +420,51 @@ fn ensure_dir(path: &String) -> Result<Unit, Error> {
     return ok(());
 }
 
+fn fetch_download_page(server: &String, package: &String, encoded_version: &String, offset: Int, limit: Int, timeout_ms: Int) -> Result<String, Error> {
+    let url = install::build_download_url(server, package, encoded_version, offset, limit);
+    let empty_headers = "";
+    let max_attempts = install::download_max_attempts();
+    var attempt = 0;
+    var last_error = "";
+    while (attempt < max_attempts) {
+        let result = tess_http::get(&url, &empty_headers, timeout_ms);
+        match (result) {
+            case ok(response) => {
+                let status = tess_http::response_status(&response)?;
+                let body = tess_http::response_body(&response)?;
+                if (status != 200) {
+                    return err(http_failure(status, &body));
+                }
+                let content_length_name = "Content-Length";
+                let content_length_text = tess_http::response_header(&response, &content_length_name)?;
+                let expected = install::parse_content_length(&content_length_text);
+                let actual = body.len();
+                if (install::is_complete_response_body(expected, actual)) {
+                    return ok(body);
+                }
+                last_error = format("incomplete download response: expected {} bytes, got {}", expected, actual);
+                attempt += 1;
+            }
+            case err(e) => {
+                last_error = e.message;
+                attempt += 1;
+            }
+        }
+    }
+    let message = format("download page at offset {} failed after {} attempts: {}", offset, max_attempts, last_error);
+    return err(Error::new(message));
+}
+
 fn download_tlb(server: &String, package: &String, version: &String) -> Result<[UInt8], Error> {
     let encoded_version = tess_http::url_encode(version)?;
     let limit = install::page_limit();
-    let timeout_ms = tess_http::default_timeout_ms()?;
-    let empty_headers = "";
+    let timeout_ms = install::download_timeout_ms();
     var all: [UInt8] = [];
     var offset = 0;
     var total = 0;
     var done = false;
     while (!done) {
-        let url = install::build_download_url(server, package, &encoded_version, offset, limit);
-        let response = tess_http::get(&url, &empty_headers, timeout_ms)?;
-        let status = tess_http::response_status(&response)?;
-        let body = tess_http::response_body(&response)?;
-        if (status != 200) {
-            return err(http_failure(status, &body));
-        }
+        let body = fetch_download_page(server, package, &encoded_version, offset, limit, timeout_ms)?;
         let data_pointer = "/data";
         let count_pointer = "/count";
         let total_pointer = "/total";

@@ -21,6 +21,12 @@ pub const PLUGINS_DIR_KEY: String = "plugins_dir";
 /// 下载分页每页原始字节数（服务端建议的 Base64 分页上限）。
 pub const DOWNLOAD_PAGE_LIMIT: Int = 12288;
 
+/// 单页下载请求的读超时（毫秒）。
+pub const DOWNLOAD_TIMEOUT_MS: Int = 60000;
+
+/// 单页下载失败时的最大尝试次数（含首次）。
+pub const DOWNLOAD_MAX_ATTEMPTS: Int = 3;
+
 /// tess.toml 更新结果。
 pub struct ManifestUpdate {
     pub content: String,
@@ -100,6 +106,47 @@ pub fn plugin_alias(package: &String) -> String {
 pub fn page_limit() -> Int {
     let limit: Int = DOWNLOAD_PAGE_LIMIT;
     return limit;
+}
+
+/// 单页下载请求的读超时（毫秒）。
+pub fn download_timeout_ms() -> Int {
+    let value: Int = DOWNLOAD_TIMEOUT_MS;
+    return value;
+}
+
+/// 单页下载失败时的最大尝试次数（含首次）。
+pub fn download_max_attempts() -> Int {
+    let value: Int = DOWNLOAD_MAX_ATTEMPTS;
+    return value;
+}
+
+/// 解析响应 `Content-Length` 头的值；缺失、非法或负数返回 -1。
+pub fn parse_content_length(value: &String) -> Int {
+    let raw = value.to_string();
+    let trimmed = raw.trim();
+    if (trimmed.len() == 0) {
+        return -1;
+    }
+    match (trimmed.parse_int()) {
+        case some(v) => {
+            if (v < 0) {
+                return -1;
+            }
+            return v;
+        }
+        case none => {
+            return -1;
+        }
+    }
+}
+
+/// 响应体是否完整：无 `Content-Length`（expected < 0）时无法校验、按完整处理；
+/// 否则实际响应体字节数不得少于期望长度。
+pub fn is_complete_response_body(expected: Int, actual: Int) -> Bool {
+    if (expected < 0) {
+        return true;
+    }
+    return actual >= expected;
 }
 
 /// 构造分页下载 URL（Base64 JSON 模式）。

@@ -116,6 +116,27 @@ test "decode base64 bytes" {
     assert((spaced[3] as Int) == 68, "whitespace decode value mismatch");
 }
 
+test "download response completeness" {
+    let timeout = install::download_timeout_ms();
+    assert(timeout == 60000, "download timeout mismatch");
+    let attempts = install::download_max_attempts();
+    assert(attempts == 3, "download max attempts mismatch");
+    let plain = "16558";
+    assert(install::parse_content_length(&plain) == 16558, "content length parse mismatch");
+    let spaced = "  16558 ";
+    assert(install::parse_content_length(&spaced) == 16558, "content length trimmed mismatch");
+    let empty = "";
+    assert(install::parse_content_length(&empty) == -1, "empty content length should be -1");
+    let bad = "abc";
+    assert(install::parse_content_length(&bad) == -1, "invalid content length should be -1");
+    let negative = "-5";
+    assert(install::parse_content_length(&negative) == -1, "negative content length should be -1");
+    assert(install::is_complete_response_body(16558, 16558), "equal body should be complete");
+    assert(install::is_complete_response_body(16558, 16600), "longer body should be complete");
+    assert(!install::is_complete_response_body(16558, 176), "truncated body should be incomplete");
+    assert(install::is_complete_response_body(-1, 176), "missing content length should be treated as complete");
+}
+
 test "decode base64 invalid" {
     let bad_char = expect_decode_err("abc!");
     assert(bad_char.len() > 0, "invalid char should fail");
