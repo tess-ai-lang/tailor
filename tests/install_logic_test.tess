@@ -88,14 +88,14 @@ test "download url" {
     let server = "https://tailor.tessc.org";
     let package = "tess.thread";
     let encoded_version = "0.1.0";
-    let url = install::build_download_url(&server, &package, &encoded_version, 0, 12288);
-    let expected = "https://tailor.tessc.org/api/v1/packages/tess.thread/versions/0.1.0/download?encoding=base64&offset=0&limit=12288";
+    let url = install::build_download_url(&server, &package, &encoded_version, 0, 1048576);
+    let expected = "https://tailor.tessc.org/api/v1/packages/tess.thread/versions/0.1.0/download?encoding=base64&offset=0&limit=1048576";
     assert(url == expected, "download url mismatch");
-    let second = install::build_download_url(&server, &package, &encoded_version, 12288, 12288);
-    let expected_second = "https://tailor.tessc.org/api/v1/packages/tess.thread/versions/0.1.0/download?encoding=base64&offset=12288&limit=12288";
+    let second = install::build_download_url(&server, &package, &encoded_version, 1048576, 1048576);
+    let expected_second = "https://tailor.tessc.org/api/v1/packages/tess.thread/versions/0.1.0/download?encoding=base64&offset=1048576&limit=1048576";
     assert(second == expected_second, "second page url mismatch");
     let limit = install::page_limit();
-    assert(limit == 12288, "page limit mismatch");
+    assert(limit == 1048576, "page limit mismatch");
 }
 
 test "decode base64 bytes" {

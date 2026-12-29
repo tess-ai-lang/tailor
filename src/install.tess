@@ -18,8 +18,11 @@ pub const GLOBAL_PLUGINS_DIR_SETTING: String = "~/.tailor/plugins/";
 /// 清单 [package] 段的全局插件目录键名。
 pub const PLUGINS_DIR_KEY: String = "plugins_dir";
 
-/// 下载分页每页原始字节数（服务端建议的 Base64 分页上限）。
-pub const DOWNLOAD_PAGE_LIMIT: Int = 12288;
+/// 下载分页每页原始字节数（1 MiB）。
+/// 每页需一次独立 HTTPS 请求（TLS 握手 + 网络往返），过小的分页会让大包
+/// 退化为数十次串行请求；提高到 1 MiB 后常见 `.tlb` 单次请求即可下载完成，
+/// 更大文件仍按页顺序下载并在服务端按文件末尾自动截断。
+pub const DOWNLOAD_PAGE_LIMIT: Int = 1048576;
 
 /// 单页下载请求的读超时（毫秒）。
 pub const DOWNLOAD_TIMEOUT_MS: Int = 60000;
