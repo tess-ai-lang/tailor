@@ -8,7 +8,8 @@ Tailor 是 **Tess 语言包（`.tlb` 插件库）的管理与标准建设方案*
 
 - `doc/`：Tess 语言开发手册、L2 插件库项目规范与 Tailor Server API 对接文档（事实上的规则书）。
 - `libs/`：随仓库分发的预构建 Tess 插件库 `.tlb`（`tess.http.0.2.1`、`tess.json.0.1.1`、`tess.thread.0.1.0`、`tess.zip.0.1.1`）。
-- `src/`、`tests/`、`tess.toml`：根工程实现的 `tailor` CLI（Tess 应用，静态链接 `tess.http` / `tess.json`），当前提供 `tailor search <关键词>`、`tailor service get`、`tailor service set <server_url>`、`tailor token get`、`tailor token set <token>`、`tailor push [--token <token>]`、`tailor install <package> <version>`、`tailor build` 与 `tailor version` 子命令，`search` 对接 Tailor Server 的包列表/搜索接口，`service get` 输出当前生效的服务地址，`service set` 设置并保存当前服务地址，`token get` 输出配置中的访问令牌，`token set` 设置并保存访问令牌，`push` 读取当前项目 `tess.toml` 定位 `.tlb` 产物并分片上传到服务端（未传 `--token` 时默认使用配置中的令牌），`install` 检查当前项目 `tess.toml` 后下载 `.tlb` 到 `~/.tailor/plugins/<package>/<version>/` 并更新清单设置，`build` 读取当前项目 `tess.toml` 自动组织参数调用 `tessc build`，`version` 输出当前版本号。
+- `runtime/openssl/win-x64/`：随仓库提交的 OpenSSL 3 运行时文件（`libssl-3-x64.dll`、`libcrypto-3-x64.dll`、`cert.pem`），由 `tess.toml` 的 `[build] copy` 在编译阶段复制到输出目录。
+- `src/`、`tests/`、`tess.toml`：根工程实现的 `tailor` CLI（Tess 应用，按全局插件路径 `~/.tailor/plugins/` 静态链接 `tess.http` / `tess.json`），当前提供 `tailor search <关键词>`、`tailor service get`、`tailor service set <server_url>`、`tailor token get`、`tailor token set <token>`、`tailor push [--token <token>]`、`tailor install <package> <version>`、`tailor build` 与 `tailor version` 子命令，`search` 对接 Tailor Server 的包列表/搜索接口，`service get` 输出当前生效的服务地址，`service set` 设置并保存当前服务地址，`token get` 输出配置中的访问令牌，`token set` 设置并保存访问令牌，`push` 读取当前项目 `tess.toml` 定位 `.tlb` 产物并分片上传到服务端（未传 `--token` 时默认使用配置中的令牌），`install` 检查当前项目 `tess.toml` 后下载 `.tlb` 到 `~/.tailor/plugins/<package>/<version>/` 并更新清单设置，`build` 读取当前项目 `tess.toml` 自动组织参数调用 `tessc build`，`version` 输出当前版本号。
 
 在此仓库工作，包括按规范编写/维护 Tess 工程与源码、审阅规范文档、管理 `.tlb` 预构建包。
 
@@ -30,10 +31,10 @@ Tailor 是 **Tess 语言包（`.tlb` 插件库）的管理与标准建设方案*
   - `src/push.tess`：纯逻辑层（当前目录列表文件名、最小 TOML 扫描解析 `[package].name` 与 `[plugins.*].tlb` 声明、产物选择优先级（`dist/` 下与包名匹配优先，其次 `dist/` 下任意声明，仅 `libs/` 依赖不算产物）、`.tlb` 文件名解析包名/版本与包名/SemVer 校验、分片计算与大小校验（≤ 16 MiB、单片 12288 字节）、Token 校验、上传 URL/请求体/请求头构造与 `pushed <name>@<version>` 输出格式化），无插件依赖，可 `tessc test`。
   - `src/main.tess`：入口层，启动时自动确保 `~/.tailor/setting.json` 存在（不存在则 `std::fs::mkdir` + 写入默认 `server_url: https://tailor.tessc.org`，已存在不覆盖）；读取该 `server_url`（缺失/非法回退默认）；`std::cli::args()` 解析 `search <关键词>`（经 `plugin::tess_http` 请求服务、`plugin::tess_json` 解析响应并输出纯文本表格）、`service get`（输出当前生效服务地址一行，已归一化）、`service set <server_url>`（校验 URL、归一化后更新 `server_url` 并输出归一化地址一行；现有配置为合法 JSON 对象时用 `tess_json::json_pointer_set` 仅更新该字段并保留其它字段，文件缺失或内容非法时用规范 JSON 覆盖写入）、`token get`（读取配置 `token` 字段并输出一行，缺失/非法/未配置时输出空行）、`token set <token>`（复用 `push::is_valid_token` 校验（非空、不含换行）、归一化后更新 `token` 并输出归一化令牌一行；合法 JSON 对象保留其它字段，否则以含当前生效 `server_url` 与 `token` 的规范 JSON 覆盖）与 `push [--token <token>]`（未传 `--token` 时默认读取配置 `token`（非空且合法则使用，空则不带 Authorization 头，非法则报错），显式参数优先；读取当前目录 `tess.toml` → 定位并校验 `.tlb` 产物 → 经 `std::fs::read_text` + `tess_http::string_to_bytes` 取字节 → 分片 Base64 经 `tess_http::post/put/delete` 创建会话/上传分片/完成上传，失败时尽力 `DELETE` 中止会话；成功输出 `pushed <name>@<version>`）、`install <package> <version>`（检查当前目录 `tess.toml` → 校验包名与 SemVer → 目标文件不存在时逐级创建 `~/.tailor/plugins/<package>/<version>` 并分页 `GET .../download?encoding=base64&offset=&limit=1048576` 下载（每页最多 1 MiB，典型包单次请求完成）（60 秒读超时，按 `Content-Length` 校验响应体完整性，传输失败/响应不完整按页重试最多 3 次，非 200 不重试）经 `std::fs::write_bytes` 落盘 → 更新 `tess.toml` 并在有变化时写回 → 输出 `installed <package>@<version>`）、`build`（无参数；读取当前目录 `tess.toml` → `build::plan_build` → 校验源文件存在并确保 `dist/` 存在 → 回显 `> tessc build ...` → 经 `std::process::run("tessc", args)` 执行并透传 stdout/stderr，退出码非 0 或启动失败报错非 0）与 `version`（输出当前版本号一行）。
   - 已确认 CLI 契约：`tailor search <关键词>`、`tailor service get`、`tailor service set <server_url>`、`tailor token get`、`tailor token set <token>`、`tailor push [--token <token>]`、`tailor install <package> <version>`、`tailor build` 与 `tailor version`，服务地址与访问令牌来自 `~/.tailor/setting.json` 的 `server_url`（默认 `https://tailor.tessc.org`）与 `token`（可选，默认空），纯文本输出；除 `push` 的可选 `--token` 外无 `--server`/`--json`/`--help`。
-  - 已知限制：`install` 写入的 `tess.toml` 全局插件目录约定（`[package].plugins_dir = "~/.tailor/plugins/"` 与 `[plugins.<alias>].tlb = "<package>/<version>/<package>.<version>.tlb"`）需后续 `tessc` 适配；当前 `tessc 0.6.21` 忽略 `[package].plugins_dir`，且 `[plugins.*].tlb` 须为相对清单目录、不含 `..` 的现有文件，不展开 `~`。版本号变更时需人工同步 `VERSION`、`tess.toml` 的 `[package].version` 与 `src/version.tess` 的 `VERSION`。`build` 对 `tess.toml` 为最小 TOML 扫描（不支持数组/多行字符串等复杂写法），仅调用 `tessc` 不复制 OpenSSL 运行时 DLL/证书（需要时用 `build.ps1`）。
+  - 已知限制：`install` 写入的 `tess.toml` 全局插件目录约定（`[package].plugins_dir = "~/.tailor/plugins/"` 与 `[plugins.<alias>].tlb = "<package>/<version>/<package>.<version>.tlb"`）需使用支持 `plugins_dir` 的 `tessc`（v0.6.22+ 解析并展开 `~`）；旧版 `tessc 0.6.21` 忽略 `[package].plugins_dir` 且要求 `tlb` 为相对清单目录的现有文件。版本号变更时需人工同步 `VERSION`、`tess.toml` 的 `[package].version` 与 `src/version.tess` 的 `VERSION`。`build` 对 `tess.toml` 为最小 TOML 扫描（不支持数组/多行字符串等复杂写法），仅调用 `tessc` 不自行复制文件，运行时文件由 `tessc` 按 `tess.toml` 的 `[build] copy` 在编译阶段复制（`[build] copy` 不参与计划扫描）。`[build] copy` 无平台条件，POSIX 构建同样会把 `runtime/openssl/win-x64/` 下的 Windows 运行时文件复制到输出目录；当前 `tessc` 清单解析仅支持单行数组，`[build] copy` 须写在同一行内（多行写法报 `E9004`）。
   - 构建产物 `dist/tailor.exe`（被 `.gitignore` 忽略）。
-- `build.ps1`：CLI 构建脚本（参数 `-OutputDir` 默认 `dist`、`-Platform` 默认宿主平台），校验 `tessc` 与 `tess.toml` 各 `[plugins.*]` 的 `tlb` 存在且 `tlb.json` 的 `target` 与平台匹配，逐步回显命令并执行 `tessc build --plugin-mode=static -o <OutputDir>/tailor[.exe] src/main.tess`，失败即 `throw`；Windows 构建后自动定位并复制 `libssl-3-x64.dll`、`libcrypto-3-x64.dll` 与 CA 证书 `cert.pem` 到输出目录（与 exe 同级），找不到时 `throw`。
-- `tess_http` 0.2.1 支持 `http://` 与 `https://`（HTTPS 由 OpenSSL 3 实现，严格校验证书链与主机名）；运行时依赖上述 OpenSSL 3 DLL（exe 同目录或 PATH）与 CA 证书库（`SSL_CERT_FILE`、DLL 相对目录 `cert.pem` 或 Git for Windows 常见证书路径）。0.2.1 修复 TLS/网络层 C `int` 返回值零扩展（`SSL_read`/`SSL_write`/`send`/`recv` 失败 `-1` 误当长度导致崩溃）、增加读写越界防护，Windows 非阻塞 `connect` 同时监听 `writefds`/`exceptfds` 快速报告真实错误，并对多地址连接施加总超时预算。
+- `build.ps1`：极简 CLI 构建脚本（参数 `-OutputDir` 默认 `dist`、`-Platform` 默认宿主平台），仅检查 `tessc` 在 PATH，读取 `tess.toml` 的 `[package].name/version` 确定输出文件名，逐步回显并执行 `tessc build --plugin-mode=static -o <OutputDir>/tailor[.exe] "src/main.tess"`，失败即 `throw`；不校验 tlb/源文件、不复制任何文件——OpenSSL 运行时 DLL 与 `cert.pem` 由 `tess.toml` 的 `[build] copy` 在编译阶段由 `tessc` 自动复制到输出目录（与 exe 同级）。
+- `tess_http` 0.2.1 支持 `http://` 与 `https://`（HTTPS 由 OpenSSL 3 实现，严格校验证书链与主机名）；运行时依赖上述 OpenSSL 3 DLL（exe 同目录或 PATH）与 CA 证书库（`SSL_CERT_FILE`、DLL 相对目录 `cert.pem` 或 Git for Windows 常见证书路径）；`build.ps1` 与 `tailor build` 均通过 `tessc build` 自动复制 `runtime/openssl/win-x64/` 下的运行时文件。0.2.1 修复 TLS/网络层 C `int` 返回值零扩展（`SSL_read`/`SSL_write`/`send`/`recv` 失败 `-1` 误当长度导致崩溃）、增加读写越界防护，Windows 非阻塞 `connect` 同时监听 `writefds`/`exceptfds` 快速报告真实错误，并对多地址连接施加总超时预算。
 - 无 `examples/`；`libs/*.tlb` 为确定性 STORE zip，内含 `tlb.json`、`*.tessabi.json`、`*.h`、`plugin.mb` 与 `src/` 源码；视为预构建上游产物，非任务需要不要改写。
 - `.claude/skills/eazy-rag-*` 为 EAZY.RAG 协作技能；`.mcp.json` 含 RAG 鉴权令牌，被 `.gitignore` 忽略且绝不提交。
 
@@ -66,10 +67,10 @@ Tailor 是 **Tess 语言包（`.tlb` 插件库）的管理与标准建设方案*
 
 ## Commands
 
-本仓库根工程为 Tess CLI 应用（`tess.toml` 声明 `plugin-mode = "static"` 与 `libs/*.tlb` 依赖），以下命令在仓库根执行（需本机安装 `tessc`）：
+本仓库根工程为 Tess CLI 应用（`tess.toml` 声明 `plugin-mode = "static"`、`plugins_dir = "~/.tailor/plugins/"` 全局插件路径与 `[build] copy` 运行时文件清单），以下命令在仓库根执行（需本机安装 `tessc`）：
 
 ```bash
-tessc --version                                                      # 确认工具链版本（当前 0.6.20.0）
+tessc --version                                                      # 确认工具链版本（当前 0.6.23.0）
 tessc fmt src tests                                                  # 规范格式化
 tessc fmt --check src tests                                          # 仅校验格式（有差异退出码 1）
 tessc check --diagnostics=json src tests                             # 静态检查（JSON Lines 诊断）
@@ -80,7 +81,7 @@ tessc test --format=json tests/install_logic_test.tess               # 安装纯
 tessc test --format=json tests/build_logic_test.tess                 # 构建纯逻辑层单测
 tessc test --format=json tests/version_logic_test.tess               # 版本纯逻辑层单测
 tessc build --plugin-mode=static -o dist/tailor.exe src/main.tess    # 构建 CLI 可执行文件
-powershell -File build.ps1 [-OutputDir <dir>] [-Platform win|posix]  # 等价构建脚本（校验 tessc 与 libs/*.tlb 平台目标）
+powershell -File build.ps1 [-OutputDir <dir>] [-Platform win|posix]  # 等价构建脚本（检查 tessc 后调用 tessc build，运行时文件由 tess.toml [build] copy 复制）
 dist/tailor.exe search thread                                        # 运行 tailor search（读取 ~/.tailor/setting.json 的 server_url，默认 https://tailor.tessc.org）
 dist/tailor.exe service get                                          # 输出当前生效的服务地址一行
 dist/tailor.exe service set http://127.0.0.1:8080                    # 设置当前服务器 URL（校验 http/https 前缀并归一化写入 setting.json）
@@ -105,8 +106,8 @@ tailor/
 ├── LICENSE
 ├── .gitignore                    # 忽略产物、敏感文件（含 .mcp.json）
 ├── VERSION                       # 版本号（0.1.0，与 tess.toml [package].version 一致）
-├── tess.toml                     # 根工程清单（静态链接 tess_http / tess_json）
-├── build.ps1                     # CLI 构建脚本（校验插件 tlb 平台目标并产出 dist/tailor.exe）
+├── tess.toml                     # 根工程清单（全局插件路径静态链接 tess_http / tess_json + [build] copy 运行时文件清单）
+├── build.ps1                     # 极简 CLI 构建脚本（检查 tessc 后调用 tessc build 产出 dist/tailor.exe，不复制文件）
 ├── src/
 │   ├── main.tess                 # CLI 入口（配置初始化、参数解析、service get/set 与 token get/set 写配置、search、push 分片上传、install 下载与清单更新、build 调用 tessc、version、HTTP 请求、JSON 解析、表格输出）
 │   ├── config.tess               # 纯逻辑层（配置默认内容、路径拼接、URL/令牌校验与归一化、JSON 转义、规范配置文本）
@@ -127,6 +128,8 @@ tailor/
 │   ├── Tess开发手册-v0.6.7.md     # 语言与 tessc 工具链手册
 │   └── Tess项目规范.md            # L2 插件库工程规范
 ├── libs/                         # 预构建 .tlb 依赖包（tess.<name>.<version>.tlb）
+├── runtime/
+│   └── openssl/win-x64/          # OpenSSL 3 运行时文件（libssl-3-x64.dll / libcrypto-3-x64.dll / cert.pem），[build] copy 源文件
 ├── dist/                         # 构建产物（tailor.exe，不纳入 Git）
 ├── output/                       # 临时校验输出（不纳入 Git）
 └── .claude/skills/eazy-rag-*/    # EAZY.RAG 协作技能（项目 ID: 22）
