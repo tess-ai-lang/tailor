@@ -1,0 +1,13 @@
+// Tailor CLI 版本纯逻辑层（无插件 / 平台依赖，可直接单测）
+//
+// 负责 `version` 子命令的版本号常量与纯文本输出内容；
+// 版本号需与仓库根 VERSION 及 tess.toml 的 [package].version 保持人工一致。
+
+/// 当前 Tailor CLI 版本号。
+pub const VERSION: String = "0.1.0";
+
+/// `version` 的纯文本输出内容：仅当前版本号。
+pub fn format_version() -> String {
+    let current: String = VERSION;
+    return current;
+}

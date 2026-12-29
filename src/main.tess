@@ -1,9 +1,11 @@
 // Tailor CLI 入口
 //
 // 当前实现 `tailor search <关键词>`、`tailor service get`、
-// `tailor service set <server_url>` 与 `tailor push [--token <token>]` 子命令：
+// `tailor service set <server_url>`、`tailor push [--token <token>]`、
+// `tailor install <package> <version>` 与 `tailor version` 子命令：
 // - 启动时自动确保 ~/.tailor/setting.json 存在（默认填充 server_url）；
 // - 从配置读取服务端地址（缺失或非法时回退默认 https://tailor.tessc.org）；
+// - `version` 输出当前版本号一行；
 // - `service get` 输出当前服务地址一行（已归一化）；
 // - `service set` 校验 http/https 前缀、归一化后更新配置并输出归一化地址一行；
 // - `search` 纯文本输出表头与每个包的 name / latest / version_count / description；
@@ -17,6 +19,7 @@ import "config.tess" as config;
 import "install.tess" as install;
 import "push.tess" as push;
 import "search.tess" as search;
+import "version.tess" as version;
 import plugin::tess_http;
 import plugin::tess_json;
 
@@ -513,6 +516,16 @@ fn main() -> Result<Unit, Error> {
         }
         let server = load_server_url(&home);
         return run_install(&server, &home, &package, &version);
+    }
+    let version_command = "version";
+    if (command == version_command) {
+        if (args.len() != 2) {
+            let message = "invalid arguments";
+            return report_usage_error(&message);
+        }
+        let output = version::format_version();
+        print_line(&output);
+        return ok(());
     }
     let message = "unknown command";
     return report_usage_error(&message);
