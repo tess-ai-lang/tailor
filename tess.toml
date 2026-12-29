@@ -1,12 +1,10 @@
 [package]
+plugins_dir = "~/.tailor/plugins/"
 name = "tailor"
 version = "0.1.2"
 
 [build]
 plugin-mode = "static"
 
-[plugins.tess_http]
-tlb = "libs/tess.http.0.2.1.tlb"
-
 [plugins.tess_json]
-tlb = "libs/tess.json.0.1.1.tlb"
+tlb = "tess.json/0.1.1/tess.json.0.1.1.tlb"
