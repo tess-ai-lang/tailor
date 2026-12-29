@@ -36,6 +36,7 @@ pub struct ManifestUpdate {
     pub changed: Bool,
     pub plugins_dir_added: Bool,
     pub plugin_added: Bool,
+    pub plugin_updated: Bool,
 }
 
 // ---- 路径与命名 ----
@@ -82,6 +83,45 @@ pub fn plugin_relative_path(package: &String, version: &String) -> String {
     let ver = version.to_string();
     let filename = tlb_filename(&pkg, &ver);
     return format("{}/{}/{}", pkg, ver, filename);
+}
+
+/// 从全局插件 `.tlb` 相对路径（`<package>/<version>/<package>.<version>.tlb`）
+/// 解析版本值；不符合该形式时返回空串。
+pub fn plugin_version_from_tlb_path(tlb_path: &String, package: &String) -> String {
+    let raw = tlb_path.to_string();
+    let pkg = package.to_string();
+    let empty = "";
+    if (raw.len() == 0) {
+        return empty;
+    }
+    let first_sep = string::byte_find(raw, "/");
+    if (first_sep < 0) {
+        return empty;
+    }
+    let pkg_part_raw = string::byte_slice(raw, 0, first_sep);
+    let pkg_part = pkg_part_raw.trim();
+    if (pkg_part != pkg) {
+        return empty;
+    }
+    let rest_raw = string::byte_slice(raw, first_sep + 1, raw.len());
+    let rest = rest_raw;
+    let second_sep = string::byte_find(rest, "/");
+    if (second_sep < 0) {
+        return empty;
+    }
+    let ver_part_raw = string::byte_slice(rest, 0, second_sep);
+    let ver_part = ver_part_raw.trim();
+    if (ver_part.len() == 0) {
+        return empty;
+    }
+    let file_raw = string::byte_slice(rest, second_sep + 1, rest.len());
+    let file = file_raw.trim();
+    let expected_file = format("{}.{}.tlb", pkg, ver_part);
+    if (file != expected_file) {
+        return empty;
+    }
+    let ver = ver_part;
+    return ver;
 }
 
 /// 由包名推导清单插件别名（`.` 与 `-` 转 `_`）。
@@ -354,8 +394,10 @@ fn value_for_key(line: &String, key: &String) -> String? {
 
 /// 计算更新后的 tess.toml 内容：
 /// - `[package]` 缺少 `plugins_dir` 时插入 `plugins_dir = "~/.tailor/plugins/"`；
+/// - 已存在同别名 `[plugins.<alias>]` 且其 `tlb` 路径版本与目标版本不同（或指向
+///   非全局插件路径）时，把该 `tlb` 行替换为目标版本全局路径；
 /// - 缺少对应插件条目（同别名或同 tlb 相对路径）时追加 `[plugins.<alias>]` 段；
-/// - 两项均已存在时返回原文本且 `changed = false`。
+/// - 无需变更时返回原文本且 `changed = false`。
 pub fn plan_manifest_update(manifest_text: &String, package: &String, version: &String) -> Result<ManifestUpdate, Error> {
     let raw = manifest_text.to_string();
     let n = raw.len();
@@ -380,6 +422,8 @@ pub fn plan_manifest_update(manifest_text: &String, package: &String, version: &
             pos = lf + 1;
         }
     }
+    let pkg_text = package.to_string();
+    let ver_text = version.to_string();
     let target_alias = plugin_alias(package);
     let target_section = "plugins." + target_alias;
     let target_relative = plugin_relative_path(package, version);
@@ -388,6 +432,7 @@ pub fn plan_manifest_update(manifest_text: &String, package: &String, version: &
     var package_header_index = -1;
     var has_plugins_dir = false;
     var entry_exists = false;
+    var update_line_index = -1;
     var i = 0;
     while (i < lines.len()) {
         let line = lines[i].to_string();
@@ -411,12 +456,21 @@ pub fn plan_manifest_update(manifest_text: &String, package: &String, version: &
             } else {
                 let plugin_prefix = "plugins.";
                 if (section.starts_with(plugin_prefix)) {
-                    if (section == target_section) {
-                        entry_exists = true;
-                    }
                     let tlb_key = "tlb";
                     let found = value_for_key(&cleaned, &tlb_key);
-                    if (found.is_some()) {
+                    if (section == target_section) {
+                        if (found.is_some()) {
+                            let tlb_value = found.unwrap();
+                            let existing_version = plugin_version_from_tlb_path(&tlb_value, &pkg_text);
+                            if (tlb_value == target_relative || existing_version == ver_text) {
+                                entry_exists = true;
+                            } else if (update_line_index < 0) {
+                                update_line_index = i;
+                            }
+                        } else {
+                            entry_exists = true;
+                        }
+                    } else if (found.is_some()) {
                         let tlb_value = found.unwrap();
                         if (tlb_value == target_relative) {
                             entry_exists = true;
@@ -431,20 +485,26 @@ pub fn plan_manifest_update(manifest_text: &String, package: &String, version: &
         return err(Error::new("tess.toml missing [package] section"));
     }
     let add_dir = !has_plugins_dir;
-    let add_plugin = !entry_exists;
-    if (!add_dir && !add_plugin) {
+    let update_plugin = update_line_index >= 0;
+    let add_plugin = !entry_exists && !update_plugin;
+    if (!add_dir && !add_plugin && !update_plugin) {
         return ok(ManifestUpdate {
             content: raw,
             changed: false,
             plugins_dir_added: false,
-            plugin_added: false
+            plugin_added: false,
+            plugin_updated: false
         });
     }
     var rebuilt: [String] = [];
     var line_index = 0;
     while (line_index < lines.len()) {
-        let current = lines[line_index].to_string();
-        rebuilt.push(current);
+        if (line_index == update_line_index) {
+            rebuilt.push(format("tlb = \"{}\"", target_relative));
+        } else {
+            let current = lines[line_index].to_string();
+            rebuilt.push(current);
+        }
         if (add_dir && line_index == package_header_index) {
             let dir_key: String = PLUGINS_DIR_KEY;
             let setting: String = GLOBAL_PLUGINS_DIR_SETTING;
@@ -481,7 +541,8 @@ pub fn plan_manifest_update(manifest_text: &String, package: &String, version: &
         content: content,
         changed: true,
         plugins_dir_added: add_dir,
-        plugin_added: add_plugin
+        plugin_added: add_plugin,
+        plugin_updated: update_plugin
     });
 }
 

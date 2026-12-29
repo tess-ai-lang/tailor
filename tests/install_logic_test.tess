@@ -11,7 +11,8 @@ fn expect_update(text: String, package: String, version: String) -> install::Man
                 content: "",
                 changed: false,
                 plugins_dir_added: false,
-                plugin_added: false
+                plugin_added: false,
+                plugin_updated: false
             };
         }
     }
@@ -160,7 +161,7 @@ test "manifest update adds dir and plugin" {
     assert(update.content == expected, "manifest update content mismatch");
 }
 
-test "manifest update ignores existing alias" {
+test "manifest update replaces existing alias local path" {
     let manifest = "[package]\nname = \"tailor\"\nversion = \"0.1.0\"\n\n[plugins.tess_http]\ntlb = \"libs/tess.http.0.2.0.tlb\"\n";
     let package = "tess.http";
     let version = "0.2.0";
@@ -168,8 +169,47 @@ test "manifest update ignores existing alias" {
     assert(update.changed, "expected plugins_dir change");
     assert(update.plugins_dir_added, "expected plugins_dir added");
     assert(!update.plugin_added, "existing alias should not add plugin");
-    let expected = "[package]\nplugins_dir = \"~/.tailor/plugins/\"\nname = \"tailor\"\nversion = \"0.1.0\"\n\n[plugins.tess_http]\ntlb = \"libs/tess.http.0.2.0.tlb\"\n";
-    assert(update.content == expected, "manifest should keep existing plugin entry");
+    assert(update.plugin_updated, "local path should be replaced with global path");
+    let expected = "[package]\nplugins_dir = \"~/.tailor/plugins/\"\nname = \"tailor\"\nversion = \"0.1.0\"\n\n[plugins.tess_http]\ntlb = \"tess.http/0.2.0/tess.http.0.2.0.tlb\"\n";
+    assert(update.content == expected, "manifest should replace existing plugin tlb path");
+}
+
+test "manifest update replaces existing alias old version" {
+    let manifest = "[package]\nplugins_dir = \"~/.tailor/plugins/\"\nname = \"tailor\"\nversion = \"0.1.0\"\n\n[plugins.tess_http]\ntlb = \"tess.http/0.2.0/tess.http.0.2.0.tlb\"\n";
+    let package = "tess.http";
+    let version = "0.2.1";
+    let update = expect_update(manifest, package, version);
+    assert(update.changed, "expected version change");
+    assert(!update.plugins_dir_added, "plugins_dir should be kept");
+    assert(!update.plugin_added, "existing alias should not add plugin");
+    assert(update.plugin_updated, "old version should be replaced");
+    let expected = "[package]\nplugins_dir = \"~/.tailor/plugins/\"\nname = \"tailor\"\nversion = \"0.1.0\"\n\n[plugins.tess_http]\ntlb = \"tess.http/0.2.1/tess.http.0.2.1.tlb\"\n";
+    assert(update.content == expected, "manifest should be updated to new version");
+}
+
+test "manifest update keeps same version alias" {
+    let manifest = "[package]\nplugins_dir = \"~/.tailor/plugins/\"\nname = \"tailor\"\nversion = \"0.1.0\"\n\n[plugins.tess_http]\ntlb = \"tess.http/0.2.1/tess.http.0.2.1.tlb\"\n";
+    let package = "tess.http";
+    let version = "0.2.1";
+    let update = expect_update(manifest, package, version);
+    assert(!update.changed, "same version should not change manifest");
+    assert(!update.plugin_updated, "same version should not update plugin");
+    assert(!update.plugin_added, "same version should not add plugin");
+    assert(update.content == manifest, "same version manifest content mismatch");
+}
+
+test "plugin version from tlb path" {
+    let package = "tess.http";
+    let valid = "tess.http/0.2.1/tess.http.0.2.1.tlb";
+    assert(install::plugin_version_from_tlb_path(&valid, &package) == "0.2.1", "valid version parse mismatch");
+    let local = "libs/tess.http.0.2.1.tlb";
+    assert(install::plugin_version_from_tlb_path(&local, &package) == "", "local path should not parse version");
+    let other_pkg = "tess.json/0.1.0/tess.json.0.1.0.tlb";
+    assert(install::plugin_version_from_tlb_path(&other_pkg, &package) == "", "other package should not parse version");
+    let bad_file = "tess.http/0.2.1/other.0.2.1.tlb";
+    assert(install::plugin_version_from_tlb_path(&bad_file, &package) == "", "mismatched file name should not parse version");
+    let empty = "";
+    assert(install::plugin_version_from_tlb_path(&empty, &package) == "", "empty path should not parse version");
 }
 
 test "manifest update ignores existing tlb path under other alias" {
