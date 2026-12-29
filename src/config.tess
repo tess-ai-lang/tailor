@@ -19,6 +19,9 @@ pub const SETTING_FILE_NAME: String = "setting.json";
 /// 配置中服务端地址字段名。
 pub const SERVER_URL_KEY: String = "server_url";
 
+/// 配置中访问令牌字段名。
+pub const TOKEN_KEY: String = "token";
+
 /// 判断服务端地址是否合法：trim 后须以 http:// 或 https:// 开头且前缀后内容非空。
 pub fn is_valid_server_url(candidate: &String) -> Bool {
     let raw = candidate.to_string();
@@ -81,6 +84,17 @@ pub fn setting_text_with_server(server: &String) -> String {
     return format("{\n  \"{}\": \"{}\"\n}\n", key, escaped);
 }
 
+/// 指定服务端地址与令牌的规范配置文本（2 空格缩进 JSON）。
+pub fn setting_text_with_server_and_token(server: &String, token: &String) -> String {
+    let server_key: String = SERVER_URL_KEY;
+    let token_key: String = TOKEN_KEY;
+    let raw_server = server.to_string();
+    let raw_token = token.to_string();
+    let escaped_server = escape_json_string(&raw_server);
+    let escaped_token = escape_json_string(&raw_token);
+    return format("{\n  \"{}\": \"{}\",\n  \"{}\": \"{}\"\n}\n", server_key, escaped_server, token_key, escaped_token);
+}
+
 /// 默认配置文件内容（2 空格缩进 JSON）。
 pub fn default_setting_text() -> String {
     let server: String = DEFAULT_SERVER;
@@ -99,6 +113,18 @@ pub fn setting_path(home: &String) -> String {
     let dir = setting_dir(home);
     let file_name: String = SETTING_FILE_NAME;
     return path::join(dir, file_name);
+}
+
+/// 归一化访问令牌：去除首尾空白，空值保持空串（表示未配置）。
+pub fn normalize_token(candidate: &String) -> String {
+    let raw = candidate.to_string();
+    let trimmed = raw.trim();
+    return trimmed;
+}
+
+/// `token get` 的纯文本输出内容：仅当前令牌（已归一化，未配置时为空串）。
+pub fn format_token(token: &String) -> String {
+    return normalize_token(token);
 }
 
 /// `service get` 的纯文本输出内容：仅当前服务地址（已归一化）。

@@ -85,3 +85,42 @@ test "setting text with server" {
     let expected_escaped = "{\n  \"server_url\": \"http://host/a\\\"b\\\\c\"\n}\n";
     assert(escaped == expected_escaped, "escaped setting text mismatch");
 }
+
+test "setting text with server and token" {
+    let server = "http://127.0.0.1:18080";
+    let token = "secret-token";
+    let actual = config::setting_text_with_server_and_token(&server, &token);
+    let expected = "{\n  \"server_url\": \"http://127.0.0.1:18080\",\n  \"token\": \"secret-token\"\n}\n";
+    assert(actual == expected, "setting text with server and token mismatch");
+    let tricky_token = "ab\"cd\\ef";
+    let escaped = config::setting_text_with_server_and_token(&server, &tricky_token);
+    let expected_escaped = "{\n  \"server_url\": \"http://127.0.0.1:18080\",\n  \"token\": \"ab\\\"cd\\\\ef\"\n}\n";
+    assert(escaped == expected_escaped, "escaped token setting text mismatch");
+}
+
+test "normalize token" {
+    let plain = "secret-token";
+    let normalized = config::normalize_token(&plain);
+    assert(normalized == plain, "plain token should be unchanged");
+    let padded = "  secret-token \t";
+    let trimmed = config::normalize_token(&padded);
+    assert(trimmed == plain, "padded token should be trimmed");
+    let empty = "";
+    let empty_result = config::normalize_token(&empty);
+    assert(empty_result == "", "empty token should stay empty");
+    let blanks = "   ";
+    let blanks_result = config::normalize_token(&blanks);
+    assert(blanks_result == "", "blank token should normalize to empty");
+}
+
+test "format token" {
+    let plain = "secret-token";
+    let actual = config::format_token(&plain);
+    assert(actual == plain, "plain token format mismatch");
+    let padded = "  secret-token  ";
+    let formatted = config::format_token(&padded);
+    assert(formatted == plain, "padded token should be trimmed");
+    let empty = "";
+    let empty_output = config::format_token(&empty);
+    assert(empty_output == "", "empty token output should be empty");
+}

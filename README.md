@@ -4,7 +4,7 @@ Tess language pack management and standard construction scheme
 
 ## Tailor CLI
 
-本仓库以 Tess 应用形式提供 `tailor` 命令行工具，当前实现 `tailor search`、`tailor service get`、`tailor service set`、`tailor push`、`tailor install` 与 `tailor version` 子命令：`search` 调用 Tailor Server 的包列表/搜索接口（`GET /api/v1/packages?q=<关键词>`，详见 [doc/tailor服务API.md](doc/tailor服务API.md) §5.2），以纯文本表格输出匹配的 `.tlb` 包信息；`service get` 输出当前生效的服务地址；`service set` 设置并保存当前服务地址；`push` 读取当前项目 `tess.toml` 并将 `.tlb` 产物分片上传到服务端（详见 [doc/tailor服务API.md](doc/tailor服务API.md) §5.6–5.9）；`install` 将服务的 `.tlb` 包下载到全局插件目录并写入当前项目 `tess.toml`；`version` 输出当前版本号。
+本仓库以 Tess 应用形式提供 `tailor` 命令行工具，当前实现 `tailor search`、`tailor service get`、`tailor service set`、`tailor token get`、`tailor token set`、`tailor push`、`tailor install` 与 `tailor version` 子命令：`search` 调用 Tailor Server 的包列表/搜索接口（`GET /api/v1/packages?q=<关键词>`，详见 [doc/tailor服务API.md](doc/tailor服务API.md) §5.2），以纯文本表格输出匹配的 `.tlb` 包信息；`service get` 输出当前生效的服务地址；`service set` 设置并保存当前服务地址；`token get` 输出配置中的访问令牌；`token set` 设置并保存访问令牌；`push` 读取当前项目 `tess.toml` 并将 `.tlb` 产物分片上传到服务端（详见 [doc/tailor服务API.md](doc/tailor服务API.md) §5.6–5.9），未传 `--token` 时使用配置中的令牌；`install` 将服务的 `.tlb` 包下载到全局插件目录并写入当前项目 `tess.toml`；`version` 输出当前版本号。
 
 ### 用法
 
@@ -12,6 +12,8 @@ Tess language pack management and standard construction scheme
 tailor search <keyword>
 tailor service get
 tailor service set <server_url>
+tailor token get
+tailor token set <token>
 tailor push [--token <token>]
 tailor install <package> <version>
 tailor version
@@ -21,13 +23,15 @@ tailor version
 - 服务地址读取自配置文件的 `server_url` 字段；字段缺失、JSON 非法或读取失败时回退默认地址 `https://tailor.tessc.org`。
 - `tailor service get`：仅输出当前生效的服务地址一行（经过去首尾空白与尾部斜杠归一化，异常配置回退默认地址），不发起网络请求。
 - `tailor service set <server_url>`：要求地址以 `http://` 或 `https://` 开头（前缀后须有内容），否则按参数错误处理；归一化（去首尾空白与尾部斜杠）后写入 `~/.tailor/setting.json` 的 `server_url` 字段并输出归一化地址一行。现有配置文件为合法 JSON 对象时仅更新 `server_url` 并保留其它字段（2 空格缩进美化输出）；文件缺失或内容非法时以仅含 `server_url` 的规范 JSON 覆盖写入。
+- `tailor token get`：输出配置文件的 `token` 字段一行（去首尾空白）；字段缺失、JSON 非法或读取失败时输出空行，退出码 0，不发起网络请求。
+- `tailor token set <token>`：令牌去首尾空白后须非空且不含换行，否则按参数错误处理；归一化后写入 `~/.tailor/setting.json` 的 `token` 字段并输出归一化令牌一行。现有配置文件为合法 JSON 对象时仅更新 `token` 并保留 `server_url` 等字段（2 空格缩进美化输出）；文件缺失或内容非法时以含当前生效 `server_url` 与 `token` 的规范 JSON 覆盖写入。
 - 关键词经 URL 编码后作为 `q` 查询参数。
 - 正常输出：首行表头 `NAME\tLATEST\tVERSIONS\tDESCRIPTION`，随后每个包一行 `name\tlatest\tversion_count\tdescription`。
 - 无匹配（`total == 0`）：输出 `no packages found`。
 - 参数错误、连接失败或服务端非 `200` 响应：向 stderr 输出说明（含服务端 `error.code` / `error.message`），进程退出码非 0。
 - `tailor push [--token <token>]`：读取当前目录 `tess.toml`，在 `[plugins.<alias>]` 的 `tlb = "..."` 声明中定位 `.tlb` 产物（优先 `dist/` 下与 `[package].name`（`_` 转 `.`）匹配的自产物，其次 `dist/` 下任意声明；仅 `libs/` 等依赖声明不算产物）。`tess.toml` 缺失、无可用产物声明或产物文件不存在时报错并返回非 0。
 - 上传时从产物文件名 `<name>.<version>.tlb` 解析包名与版本（按服务端规则校验包名 `[a-z0-9][a-z0-9._-]{0,63}` 与 SemVer 2.0.0），按每片 12288 原始字节分片：`POST /api/v1/packages/{name}/versions/{version}/uploads` 创建会话，逐片 `PUT /api/v1/uploads/{upload_id}/chunks/{index}`（请求体为纯 Base64 文本），最后 `PUT /api/v1/uploads/{upload_id}/complete` 完成入库；中途失败会尽力调用 `DELETE /api/v1/uploads/{upload_id}` 中止会话。
-- `--token <token>`：可选，非空时在全部写请求附加 `Authorization: Bearer <token>`（不含换行）；不传则不带该头。空 token 或多余参数按参数错误处理。
+- `--token <token>`：可选，非空时在全部写请求附加 `Authorization: Bearer <token>`（不含换行）；不传 `--token` 时默认使用 `~/.tailor/setting.json` 的 `token` 字段（若有；传入 `--token` 时以参数为准）；配置无令牌且未传参数时不带该头。空 token 或多余参数按参数错误处理。
 - 成功输出 `pushed <name>@<version>` 一行，退出码 0；失败输出服务端 `error.code` / `error.message` 并返回非 0。
 - `tailor install <package> <version>`：检查当前目录是否存在 `tess.toml`，不存在时报错并返回非 0；校验包名（`[a-z0-9][a-z0-9._-]{0,63}`）与具体 SemVer 2.0.0 版本号（拒绝 `latest` 等别名）。目标文件 `~/.tailor/plugins/<package>/<version>/<package>.<version>.tlb` 不存在时，按 `GET /api/v1/packages/{name}/versions/{version}/download?encoding=base64&offset=<offset>&limit=12288` 分页下载并写入（已存在则跳过下载）；随后在 `tess.toml` 的 `[package]` 段写入 `plugins_dir = "~/.tailor/plugins/"`，并追加 `[plugins.<alias>]` 的 `tlb = "<package>/<version>/<package>.<version>.tlb"`（`<alias>` 由包名中的 `.`/`-` 转 `_` 得到）。对应项已存在则忽略不改写，`tess.toml` 无变化时不写回文件。
 - `install` 成功输出 `installed <package>@<version>` 一行，退出码 0；参数错误、缺少 `tess.toml`、连接失败或服务端非 `200` 响应时向 stderr 输出说明并返回非 0。
@@ -50,6 +54,8 @@ powershell -File build.ps1 [-OutputDir <dir>] [-Platform win|posix]   # 等价�
 dist/tailor.exe search thread
 dist/tailor.exe service get
 dist/tailor.exe service set http://127.0.0.1:8080
+dist/tailor.exe token get
+dist/tailor.exe token set secret
 dist/tailor.exe push [--token secret]
 dist/tailor.exe install tess.thread 0.1.0
 dist/tailor.exe version
@@ -67,8 +73,8 @@ tailor/
 ├── tess.toml                    # 根工程清单（Tess 应用 + 插件依赖）
 ├── build.ps1                    # 构建脚本：校验 libs/*.tlb 平台目标、产出 dist/tailor.exe 并复制 OpenSSL 3 运行时与 CA 证书
 ├── src/
-│   ├── main.tess                # CLI 入口：配置初始化、参数解析、service get/set、search、push 上传流程、install 下载与清单更新、version、HTTP 请求、JSON 解析
-│   ├── config.tess              # 纯逻辑层：配置文件默认内容、路径拼接、URL 校验/归一化、规范配置文本
+│   ├── main.tess                # CLI 入口：配置初始化、参数解析、service get/set、token get/set、search、push 上传流程、install 下载与清单更新、version、HTTP 请求、JSON 解析
+│   ├── config.tess              # 纯逻辑层：配置文件默认内容、路径拼接、URL/令牌校验与归一化、规范配置文本
 │   ├── search.tess              # 纯逻辑层：URL 构造、关键词校验、输出格式化、用法说明
 │   ├── push.tess                # 纯逻辑层：tess.toml 产物定位、.tlb 文件名解析、分片校验、上传请求构造与输出格式化
 │   ├── install.tess             # 纯逻辑层：全局插件路径与相对路径、下载 URL、无损 Base64 解码、tess.toml 插件设置更新与输出格式化
@@ -89,7 +95,8 @@ tailor/
 
 ### 已知限制
 
-- 仅实现 `search`、`service get`、`service set`、`push`、`install` 与 `version` 子命令；服务地址通过 `~/.tailor/setting.json` 配置或 `service set` 修改，除 `push` 的可选 `--token <token>` 外不提供 `--server` / `--json` / `--help` 选项。
+- 仅实现 `search`、`service get`、`service set`、`token get`、`token set`、`push`、`install` 与 `version` 子命令；服务地址与访问令牌通过 `~/.tailor/setting.json` 配置或 `service set` / `token set` 修改，除 `push` 的可选 `--token <token>` 外不提供 `--server` / `--json` / `--help` 选项。
+- `token get` 会直接输出明文令牌；配置文件为明文 JSON，请自行保护 `~/.tailor/setting.json` 的访问权限。
 - 版本号变更时需人工同步 `VERSION`、`tess.toml` 的 `[package].version` 与 `src/version.tess` 的 `VERSION` 三处。
 - `push` 仅读取当前目录的 `tess.toml` 与其中声明的 `dist/` 下 `.tlb` 产物；HTTPS 请求依赖 OpenSSL 3 运行时 DLL 与 CA 证书库（`build.ps1` 构建时自动复制到输出目录；手工构建或移动可执行文件后需自行保证 DLL 位于 exe 同目录或 PATH，并提供 CA 证书或 `SSL_CERT_FILE`）。
 - `install` 写入 `tess.toml` 的全局插件目录约定（`[package].plugins_dir = "~/.tailor/plugins/"` 与 `[plugins.<alias>].tlb = "<package>/<version>/<package>.<version>.tlb"`）需后续 `tessc` 适配；当前 `tessc 0.6.21` 会忽略 `[package].plugins_dir`，且要求 `tlb` 为相对清单目录、不含 `..` 的现有 `.tlb` 文件，不会按 `plugins_dir` 解析或展开 `~`。
