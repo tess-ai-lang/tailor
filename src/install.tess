@@ -1,0 +1,445 @@
+// Tailor CLI 安装纯逻辑层（无插件 / 平台依赖，可直接单测）
+//
+// 负责全局插件目录与插件文件路径拼接、插件相对路径与别名推导、
+// 下载接口 URL 构造、无损 Base64 解码、tess.toml 插件设置更新文本
+// 生成与安装结果格式化；环境变量、目录创建、HTTP 请求与文件读写
+// 由 main.tess 经 std::fs 与 plugin::tess_http / plugin::tess_json 完成。
+
+import "config.tess" as config;
+import std::path;
+import std::string;
+
+/// 全局插件目录名（位于 ~/.tailor 下）。
+pub const PLUGINS_DIR_NAME: String = "plugins";
+
+/// 写入 tess.toml 的全局插件目录设置值。
+pub const GLOBAL_PLUGINS_DIR_SETTING: String = "~/.tailor/plugins/";
+
+/// 清单 [package] 段的全局插件目录键名。
+pub const PLUGINS_DIR_KEY: String = "plugins_dir";
+
+/// 下载分页每页原始字节数（服务端建议的 Base64 分页上限）。
+pub const DOWNLOAD_PAGE_LIMIT: Int = 12288;
+
+/// tess.toml 更新结果。
+pub struct ManifestUpdate {
+    pub content: String,
+    pub changed: Bool,
+    pub plugins_dir_added: Bool,
+    pub plugin_added: Bool,
+}
+
+// ---- 路径与命名 ----
+
+/// 全局插件目录路径（~/.tailor/plugins）。
+pub fn plugins_root_dir(home: &String) -> String {
+    let home_text = home.to_string();
+    let parent = config::setting_dir(&home_text);
+    let name: String = PLUGINS_DIR_NAME;
+    return path::join(parent, name);
+}
+
+/// 单个包的全局目录路径（~/.tailor/plugins/<package>）。
+pub fn plugin_package_dir(home: &String, package: &String) -> String {
+    let root = plugins_root_dir(home);
+    let pkg = package.to_string();
+    return path::join(root, pkg);
+}
+
+/// 单个版本目录路径（~/.tailor/plugins/<package>/<version>）。
+pub fn plugin_dir(home: &String, package: &String, version: &String) -> String {
+    let pkg_dir = plugin_package_dir(home, package);
+    let ver = version.to_string();
+    return path::join(pkg_dir, ver);
+}
+
+/// 插件 `.tlb` 文件名（`<package>.<version>.tlb`）。
+pub fn tlb_filename(package: &String, version: &String) -> String {
+    let pkg = package.to_string();
+    let ver = version.to_string();
+    return format("{}.{}.tlb", pkg, ver);
+}
+
+/// 插件 `.tlb` 的全局落盘路径（~/.tailor/plugins/<package>/<version>/<file>）。
+pub fn plugin_file_path(home: &String, package: &String, version: &String) -> String {
+    let dir = plugin_dir(home, package, version);
+    let filename = tlb_filename(package, version);
+    return path::join(dir, filename);
+}
+
+/// 插件相对全局插件目录的 `.tlb` 路径（`<package>/<version>/<file>`）。
+pub fn plugin_relative_path(package: &String, version: &String) -> String {
+    let pkg = package.to_string();
+    let ver = version.to_string();
+    let filename = tlb_filename(&pkg, &ver);
+    return format("{}/{}/{}", pkg, ver, filename);
+}
+
+/// 由包名推导清单插件别名（`.` 与 `-` 转 `_`）。
+pub fn plugin_alias(package: &String) -> String {
+    let raw = package.to_string();
+    let n = raw.len();
+    var out = "";
+    var i = 0;
+    while (i < n) {
+        let b = string::byte_at(raw, i);
+        if (b == 46 || b == 45) {
+            out = out + "_";
+        } else {
+            let piece = string::byte_slice(raw, i, i + 1);
+            out = out + piece;
+        }
+        i += 1;
+    }
+    return out;
+}
+
+// ---- 下载 URL ----
+
+/// 每页下载的原始字节数上限。
+pub fn page_limit() -> Int {
+    let limit: Int = DOWNLOAD_PAGE_LIMIT;
+    return limit;
+}
+
+/// 构造分页下载 URL（Base64 JSON 模式）。
+pub fn build_download_url(server: &String, package: &String, encoded_version: &String, offset: Int, limit: Int) -> String {
+    let base = server.to_string();
+    let pkg = package.to_string();
+    let version = encoded_version.to_string();
+    return format("{}/api/v1/packages/{}/versions/{}/download?encoding=base64&offset={}&limit={}", base, pkg, version, offset, limit);
+}
+
+// ---- 无损 Base64 解码 ----
+
+fn base64_value(byte: Int) -> Int {
+    if (byte >= 65 && byte <= 90) {
+        return byte - 65;
+    }
+    if (byte >= 97 && byte <= 122) {
+        return byte - 97 + 26;
+    }
+    if (byte >= 48 && byte <= 57) {
+        return byte - 48 + 52;
+    }
+    if (byte == 43) {
+        return 62;
+    }
+    if (byte == 47) {
+        return 63;
+    }
+    return -1;
+}
+
+/// 将标准 Base64 文本无损解码为原始字节数组（忽略空白，校验填充位置）。
+pub fn decode_base64(text: &String) -> Result<[UInt8], Error> {
+    let raw = text.to_string();
+    let n = raw.len();
+    var values: [Int] = [];
+    var i = 0;
+    while (i < n) {
+        let b = string::byte_at(raw, i);
+        if (b == 32 || b == 9 || b == 10 || b == 13) {
+            i += 1;
+            continue;
+        }
+        if (b == 61) {
+            values.push(-1);
+        } else {
+            let v = base64_value(b);
+            if (v < 0) {
+                return err(Error::new("invalid argument: invalid base64 character"));
+            }
+            values.push(v);
+        }
+        i += 1;
+    }
+    let count = values.len();
+    if (count % 4 != 0) {
+        return err(Error::new("invalid argument: invalid base64 length"));
+    }
+    var out: [UInt8] = [];
+    var index = 0;
+    while (index < count) {
+        let c0 = values[index];
+        let c1 = values[index + 1];
+        let c2 = values[index + 2];
+        let c3 = values[index + 3];
+        if (c0 < 0 || c1 < 0) {
+            return err(Error::new("invalid argument: invalid base64 padding"));
+        }
+        if (c2 < 0 && c3 >= 0) {
+            return err(Error::new("invalid argument: invalid base64 padding"));
+        }
+        let has_pad = c2 < 0 || c3 < 0;
+        if (has_pad && index + 4 != count) {
+            return err(Error::new("invalid argument: invalid base64 padding"));
+        }
+        out.push(((c0 << 2) | (c1 >> 4)) as UInt8);
+        if (c2 >= 0) {
+            out.push((((c1 & 15) << 4) | (c2 >> 2)) as UInt8);
+            if (c3 >= 0) {
+                out.push((((c2 & 3) << 6) | c3) as UInt8);
+            }
+        }
+        index += 4;
+    }
+    return ok(out);
+}
+
+// ---- tess.toml 更新 ----
+
+/// 去掉行内注释（引号内的 `#` 不视为注释）并 trim。
+fn strip_comment(line: &String) -> String {
+    let raw = line.to_string();
+    let n = raw.len();
+    var in_string = false;
+    var escaped = false;
+    var i = 0;
+    while (i < n) {
+        let b = string::byte_at(raw, i);
+        if (in_string) {
+            if (escaped) {
+                escaped = false;
+            } else if (b == 92) {
+                escaped = true;
+            } else if (b == 34) {
+                in_string = false;
+            }
+        } else if (b == 34) {
+            in_string = true;
+        } else if (b == 35) {
+            let cut = string::byte_slice(raw, 0, i);
+            return cut.trim();
+        }
+        i += 1;
+    }
+    return raw.trim();
+}
+
+/// 解析已 trim 的双引号 basic string（不含转义复杂度，支持常见转义）。
+fn parse_basic_string(raw: &String) -> String {
+    let text = raw.to_string();
+    let n = text.len();
+    if (n < 2) {
+        return "";
+    }
+    let first = string::byte_at(text, 0);
+    let last = string::byte_at(text, n - 1);
+    if (first != 34 || last != 34) {
+        return "";
+    }
+    var out = "";
+    var i = 1;
+    while (i < n - 1) {
+        let b = string::byte_at(text, i);
+        if (b == 92 && i + 1 < n - 1) {
+            let next = string::byte_at(text, i + 1);
+            if (next == 34) {
+                out = out + "\"";
+                i += 2;
+            } else if (next == 92) {
+                out = out + "\\";
+                i += 2;
+            } else if (next == 110) {
+                out = out + "\n";
+                i += 2;
+            } else if (next == 116) {
+                out = out + "\t";
+                i += 2;
+            } else if (next == 114) {
+                out = out + "\r";
+                i += 2;
+            } else {
+                out = out + "\\";
+                i += 1;
+            }
+        } else {
+            let piece = string::byte_slice(text, i, i + 1);
+            out = out + piece;
+            i += 1;
+        }
+    }
+    return out;
+}
+
+/// 判断单行是否为指定键（`key = ...`）。
+fn has_key(line: &String, key: &String) -> Bool {
+    let raw = line.to_string();
+    let wanted = key.to_string();
+    let eq = string::byte_find(raw, "=");
+    if (eq < 0) {
+        return false;
+    }
+    let left_raw = string::byte_slice(raw, 0, eq);
+    let left = left_raw.trim();
+    return left == wanted;
+}
+
+/// 在单行中读取 `key = "string"` 的值；不匹配或非字符串时返回 none。
+fn value_for_key(line: &String, key: &String) -> String? {
+    let raw = line.to_string();
+    let wanted = key.to_string();
+    let eq = string::byte_find(raw, "=");
+    if (eq < 0) {
+        return none;
+    }
+    let left_raw = string::byte_slice(raw, 0, eq);
+    let left = left_raw.trim();
+    if (left != wanted) {
+        return none;
+    }
+    let right_raw = string::byte_slice(raw, eq + 1, raw.len());
+    let right = right_raw.trim();
+    if (right.len() < 2) {
+        return none;
+    }
+    let quote = string::byte_at(right, 0);
+    if (quote != 34) {
+        return none;
+    }
+    let parsed = parse_basic_string(&right);
+    return some(parsed);
+}
+
+/// 计算更新后的 tess.toml 内容：
+/// - `[package]` 缺少 `plugins_dir` 时插入 `plugins_dir = "~/.tailor/plugins/"`；
+/// - 缺少对应插件条目（同别名或同 tlb 相对路径）时追加 `[plugins.<alias>]` 段；
+/// - 两项均已存在时返回原文本且 `changed = false`。
+pub fn plan_manifest_update(manifest_text: &String, package: &String, version: &String) -> Result<ManifestUpdate, Error> {
+    let raw = manifest_text.to_string();
+    let n = raw.len();
+    var lines: [String] = [];
+    var pos = 0;
+    while (pos < n) {
+        var lf = pos;
+        while (lf < n && string::byte_at(raw, lf) != 10) {
+            lf += 1;
+        }
+        let line_raw = string::byte_slice(raw, pos, lf);
+        var line = line_raw;
+        let line_len = line.len();
+        if (line_len > 0 && string::byte_at(line, line_len - 1) == 13) {
+            let trimmed_line = string::byte_slice(line, 0, line_len - 1);
+            line = trimmed_line;
+        }
+        lines.push(line.to_string());
+        if (lf >= n) {
+            pos = n;
+        } else {
+            pos = lf + 1;
+        }
+    }
+    let target_alias = plugin_alias(package);
+    let target_section = "plugins." + target_alias;
+    let target_relative = plugin_relative_path(package, version);
+    var section = "";
+    var has_package = false;
+    var package_header_index = -1;
+    var has_plugins_dir = false;
+    var entry_exists = false;
+    var i = 0;
+    while (i < lines.len()) {
+        let line = lines[i].to_string();
+        let cleaned = strip_comment(&line);
+        if (cleaned.len() > 0) {
+            let first_byte = string::byte_at(cleaned, 0);
+            let last_index = cleaned.len() - 1;
+            let last_byte = string::byte_at(cleaned, last_index);
+            if (first_byte == 91 && last_byte == 93 && cleaned.len() > 1) {
+                let inner_raw = string::byte_slice(cleaned, 1, last_index);
+                section = inner_raw.trim();
+                if (section == "package" && !has_package) {
+                    has_package = true;
+                    package_header_index = i;
+                }
+            } else if (section == "package") {
+                let dir_key: String = PLUGINS_DIR_KEY;
+                if (has_key(&cleaned, &dir_key)) {
+                    has_plugins_dir = true;
+                }
+            } else {
+                let plugin_prefix = "plugins.";
+                if (section.starts_with(plugin_prefix)) {
+                    if (section == target_section) {
+                        entry_exists = true;
+                    }
+                    let tlb_key = "tlb";
+                    let found = value_for_key(&cleaned, &tlb_key);
+                    if (found.is_some()) {
+                        let tlb_value = found.unwrap();
+                        if (tlb_value == target_relative) {
+                            entry_exists = true;
+                        }
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    if (!has_package) {
+        return err(Error::new("tess.toml missing [package] section"));
+    }
+    let add_dir = !has_plugins_dir;
+    let add_plugin = !entry_exists;
+    if (!add_dir && !add_plugin) {
+        return ok(ManifestUpdate {
+            content: raw,
+            changed: false,
+            plugins_dir_added: false,
+            plugin_added: false
+        });
+    }
+    var rebuilt: [String] = [];
+    var line_index = 0;
+    while (line_index < lines.len()) {
+        let current = lines[line_index].to_string();
+        rebuilt.push(current);
+        if (add_dir && line_index == package_header_index) {
+            let dir_key: String = PLUGINS_DIR_KEY;
+            let setting: String = GLOBAL_PLUGINS_DIR_SETTING;
+            rebuilt.push(format("{} = \"{}\"", dir_key, setting));
+        }
+        line_index += 1;
+    }
+    if (add_plugin) {
+        if (rebuilt.len() > 0) {
+            let last_line = rebuilt[rebuilt.len() - 1].to_string();
+            if (last_line.len() > 0) {
+                rebuilt.push("");
+            }
+        }
+        let header = format("[plugins.{}]", target_alias);
+        rebuilt.push(header);
+        rebuilt.push(format("tlb = \"{}\"", target_relative));
+    }
+    var content = "";
+    var out_index = 0;
+    while (out_index < rebuilt.len()) {
+        if (out_index > 0) {
+            content = content + "\n";
+        }
+        let piece = rebuilt[out_index].to_string();
+        content = content + piece;
+        out_index += 1;
+    }
+    if (content.len() > 0) {
+        let newline = "\n";
+        content = content + newline;
+    }
+    return ok(ManifestUpdate {
+        content: content,
+        changed: true,
+        plugins_dir_added: add_dir,
+        plugin_added: add_plugin
+    });
+}
+
+// ---- 输出格式化 ----
+
+/// 成功安装的纯文本输出内容。
+pub fn format_install_result(package: &String, version: &String) -> String {
+    let pkg = package.to_string();
+    let ver = version.to_string();
+    return format("installed {}@{}", pkg, ver);
+}

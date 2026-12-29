@@ -8,11 +8,13 @@
 // - `service set` 校验 http/https 前缀、归一化后更新配置并输出归一化地址一行；
 // - `search` 纯文本输出表头与每个包的 name / latest / version_count / description；
 // - `push` 读取当前目录 tess.toml，定位 dist/ 下的 .tlb 产物并按分片上传接口发布到服务端；
+// - `install` 检查当前目录 tess.toml，从服务端分页下载 .tlb 到 ~/.tailor/plugins/<package>/<version>/ 并更新清单；
 // - 无匹配输出 no packages found；参数、网络或服务端错误时向 stderr 输出说明并返回 err。
 
 import std::cli;
 import std::fs;
 import "config.tess" as config;
+import "install.tess" as install;
 import "push.tess" as push;
 import "search.tess" as search;
 import plugin::tess_http;
@@ -170,7 +172,7 @@ fn print_line(text: &String) -> Unit {
     return;
 }
 
-fn report_http_failure(status: Int, body: &String) -> Result<Unit, Error> {
+fn http_failure(status: Int, body: &String) -> Error {
     let text = body.to_string();
     let code_pointer = "/error/code";
     let message_pointer = "/error/message";
@@ -178,10 +180,14 @@ fn report_http_failure(status: Int, body: &String) -> Result<Unit, Error> {
     let detail = error_component(&text, &message_pointer);
     if (code.len() > 0 || detail.len() > 0) {
         let composed = format("request failed: {} {}: {}", status, code, detail);
-        return err(Error::new(composed));
+        return Error::new(composed);
     }
     let fallback = format("request failed: {} {}", status, text);
-    return err(Error::new(fallback));
+    return Error::new(fallback);
+}
+
+fn report_http_failure(status: Int, body: &String) -> Result<Unit, Error> {
+    return err(http_failure(status, body));
 }
 
 fn render_search_result(body: &String) -> Result<Unit, Error> {
@@ -321,6 +327,92 @@ fn run_push(server: &String, token: &String) -> Result<Unit, Error> {
     return ok(());
 }
 
+fn ensure_dir(path: &String) -> Result<Unit, Error> {
+    let target = path.to_string();
+    if (fs::exists(target)) {
+        if (fs::is_dir(target)) {
+            return ok(());
+        }
+        let message = format("path exists and is not a directory: {}", target);
+        return err(Error::new(message));
+    }
+    fs::mkdir(target)?;
+    return ok(());
+}
+
+fn download_tlb(server: &String, package: &String, version: &String) -> Result<[UInt8], Error> {
+    let encoded_version = tess_http::url_encode(version)?;
+    let limit = install::page_limit();
+    let timeout_ms = tess_http::default_timeout_ms()?;
+    let empty_headers = "";
+    var all: [UInt8] = [];
+    var offset = 0;
+    var total = 0;
+    var done = false;
+    while (!done) {
+        let url = install::build_download_url(server, package, &encoded_version, offset, limit);
+        let response = tess_http::get(&url, &empty_headers, timeout_ms)?;
+        let status = tess_http::response_status(&response)?;
+        let body = tess_http::response_body(&response)?;
+        if (status != 200) {
+            return err(http_failure(status, &body));
+        }
+        let data_pointer = "/data";
+        let count_pointer = "/count";
+        let total_pointer = "/total";
+        let data = tess_json::json_pointer_get_string(&body, &data_pointer)?;
+        let count = tess_json::json_pointer_get_int(&body, &count_pointer)?;
+        total = tess_json::json_pointer_get_int(&body, &total_pointer)?;
+        let page_bytes = install::decode_base64(&data)?;
+        var index = 0;
+        while (index < page_bytes.len()) {
+            all.push(page_bytes[index]);
+            index += 1;
+        }
+        offset += count;
+        if (count <= 0) {
+            done = true;
+        } else if (offset >= total) {
+            done = true;
+        }
+    }
+    if (all.len() != total) {
+        let message = format("downloaded size mismatch: expected {}, got {}", total, all.len());
+        return err(Error::new(message));
+    }
+    return ok(all);
+}
+
+fn run_install(server: &String, home: &String, package: &String, version: &String) -> Result<Unit, Error> {
+    let manifest_path = push::manifest_path();
+    if (!fs::exists(manifest_path)) {
+        return err(Error::new("tess.toml not found in current directory"));
+    }
+    let manifest_text = fs::read_text(manifest_path)?;
+    let pkg = package.to_string();
+    let ver = version.to_string();
+    let home_text = home.to_string();
+    let dest_path = install::plugin_file_path(&home_text, &pkg, &ver);
+    if (!fs::exists(dest_path)) {
+        let root = install::plugins_root_dir(&home_text);
+        ensure_dir(&root)?;
+        let package_dir = install::plugin_package_dir(&home_text, &pkg);
+        ensure_dir(&package_dir)?;
+        let version_dir = install::plugin_dir(&home_text, &pkg, &ver);
+        ensure_dir(&version_dir)?;
+        let bytes = download_tlb(server, &pkg, &ver)?;
+        fs::write_bytes(dest_path, bytes);
+    }
+    let update = install::plan_manifest_update(&manifest_text, &pkg, &ver)?;
+    if (update.changed) {
+        let updated = update.content.to_string();
+        fs::write_text(manifest_path, updated)?;
+    }
+    let output = install::format_install_result(&pkg, &ver);
+    print_line(&output);
+    return ok(());
+}
+
 fn main() -> Result<Unit, Error> {
     let home = ensure_setting_file()?;
     let args = cli::args();
@@ -402,6 +494,25 @@ fn main() -> Result<Unit, Error> {
         }
         let server = load_server_url(&home);
         return run_push(&server, &token);
+    }
+    let install_command = "install";
+    if (command == install_command) {
+        if (args.len() != 4) {
+            let message = "invalid arguments";
+            return report_usage_error(&message);
+        }
+        let package = args[2].to_string();
+        if (!push::is_valid_package_name(&package)) {
+            let message = "invalid package name";
+            return report_usage_error(&message);
+        }
+        let version = args[3].to_string();
+        if (!push::is_valid_semver(&version)) {
+            let message = "invalid version: must be SemVer (e.g. 1.0.0)";
+            return report_usage_error(&message);
+        }
+        let server = load_server_url(&home);
+        return run_install(&server, &home, &package, &version);
     }
     let message = "unknown command";
     return report_usage_error(&message);

@@ -4,7 +4,7 @@ Tess language pack management and standard construction scheme
 
 ## Tailor CLI
 
-本仓库以 Tess 应用形式提供 `tailor` 命令行工具，当前实现 `tailor search`、`tailor service get`、`tailor service set` 与 `tailor push` 子命令：`search` 调用 Tailor Server 的包列表/搜索接口（`GET /api/v1/packages?q=<关键词>`，详见 [doc/tailor服务API.md](doc/tailor服务API.md) §5.2），以纯文本表格输出匹配的 `.tlb` 包信息；`service get` 输出当前生效的服务地址；`service set` 设置并保存当前服务地址；`push` 读取当前项目 `tess.toml` 并将 `.tlb` 产物分片上传到服务端（详见 [doc/tailor服务API.md](doc/tailor服务API.md) §5.6–5.9）。
+本仓库以 Tess 应用形式提供 `tailor` 命令行工具，当前实现 `tailor search`、`tailor service get`、`tailor service set`、`tailor push` 与 `tailor install` 子命令：`search` 调用 Tailor Server 的包列表/搜索接口（`GET /api/v1/packages?q=<关键词>`，详见 [doc/tailor服务API.md](doc/tailor服务API.md) §5.2），以纯文本表格输出匹配的 `.tlb` 包信息；`service get` 输出当前生效的服务地址；`service set` 设置并保存当前服务地址；`push` 读取当前项目 `tess.toml` 并将 `.tlb` 产物分片上传到服务端（详见 [doc/tailor服务API.md](doc/tailor服务API.md) §5.6–5.9）；`install` 将服务的 `.tlb` 包下载到全局插件目录并写入当前项目 `tess.toml`。
 
 ### 用法
 
@@ -13,6 +13,7 @@ tailor search <keyword>
 tailor service get
 tailor service set <server_url>
 tailor push [--token <token>]
+tailor install <package> <version>
 ```
 
 - 自动创建配置文件 `~/.tailor/setting.json`：CLI 启动时若配置目录或文件不存在则创建，默认内容为 `{"server_url": "https://tailor.tessc.org"}`（2 空格缩进）；文件已存在时不覆盖、不改动。
@@ -27,6 +28,8 @@ tailor push [--token <token>]
 - 上传时从产物文件名 `<name>.<version>.tlb` 解析包名与版本（按服务端规则校验包名 `[a-z0-9][a-z0-9._-]{0,63}` 与 SemVer 2.0.0），按每片 12288 原始字节分片：`POST /api/v1/packages/{name}/versions/{version}/uploads` 创建会话，逐片 `PUT /api/v1/uploads/{upload_id}/chunks/{index}`（请求体为纯 Base64 文本），最后 `PUT /api/v1/uploads/{upload_id}/complete` 完成入库；中途失败会尽力调用 `DELETE /api/v1/uploads/{upload_id}` 中止会话。
 - `--token <token>`：可选，非空时在全部写请求附加 `Authorization: Bearer <token>`（不含换行）；不传则不带该头。空 token 或多余参数按参数错误处理。
 - 成功输出 `pushed <name>@<version>` 一行，退出码 0；失败输出服务端 `error.code` / `error.message` 并返回非 0。
+- `tailor install <package> <version>`：检查当前目录是否存在 `tess.toml`，不存在时报错并返回非 0；校验包名（`[a-z0-9][a-z0-9._-]{0,63}`）与具体 SemVer 2.0.0 版本号（拒绝 `latest` 等别名）。目标文件 `~/.tailor/plugins/<package>/<version>/<package>.<version>.tlb` 不存在时，按 `GET /api/v1/packages/{name}/versions/{version}/download?encoding=base64&offset=<offset>&limit=12288` 分页下载并写入（已存在则跳过下载）；随后在 `tess.toml` 的 `[package]` 段写入 `plugins_dir = "~/.tailor/plugins/"`，并追加 `[plugins.<alias>]` 的 `tlb = "<package>/<version>/<package>.<version>.tlb"`（`<alias>` 由包名中的 `.`/`-` 转 `_` 得到）。对应项已存在则忽略不改写，`tess.toml` 无变化时不写回文件。
+- `install` 成功输出 `installed <package>@<version>` 一行，退出码 0；参数错误、缺少 `tess.toml`、连接失败或服务端非 `200` 响应时向 stderr 输出说明并返回非 0。
 
 ### 构建与验证
 
@@ -38,12 +41,14 @@ tessc check --diagnostics=json src tests
 tessc test --format=json tests/search_logic_test.tess
 tessc test --format=json tests/config_logic_test.tess
 tessc test --format=json tests/push_logic_test.tess
+tessc test --format=json tests/install_logic_test.tess
 tessc build --plugin-mode=static -o dist/tailor.exe src/main.tess
 powershell -File build.ps1 [-OutputDir <dir>] [-Platform win|posix]   # 等价构建脚本（校验 tessc 与 libs/*.tlb 平台目标）
 dist/tailor.exe search thread
 dist/tailor.exe service get
 dist/tailor.exe service set http://127.0.0.1:8080
 dist/tailor.exe push [--token secret]
+dist/tailor.exe install tess.thread 0.1.0
 ```
 
 `tess.http.0.2.0` 支持 `http://` 与 `https://`（HTTPS 由 OpenSSL 3 实现，严格校验证书链与主机名）。Windows 下运行时需要 `libssl-3-x64.dll`、`libcrypto-3-x64.dll`（位于 `tailor.exe` 同目录或 PATH）及 CA 证书库（`SSL_CERT_FILE` 指定，或与 DLL 同目录的 `cert.pem` 等）；`build.ps1` 在构建完成后会自动从 PATH 或常见 OpenSSL / Git for Windows 安装位置定位并复制这两个 DLL 与 `cert.pem` 到输出目录，缺失时报错中止。直接使用 `tessc build` 构建时需自行准备上述运行时文件。
@@ -58,14 +63,16 @@ tailor/
 ├── tess.toml                    # 根工程清单（Tess 应用 + 插件依赖）
 ├── build.ps1                    # 构建脚本：校验 libs/*.tlb 平台目标、产出 dist/tailor.exe 并复制 OpenSSL 3 运行时与 CA 证书
 ├── src/
-│   ├── main.tess                # CLI 入口：配置初始化、参数解析、service get/set、search、push 上传流程、HTTP 请求、JSON 解析
+│   ├── main.tess                # CLI 入口：配置初始化、参数解析、service get/set、search、push 上传流程、install 下载与清单更新、HTTP 请求、JSON 解析
 │   ├── config.tess              # 纯逻辑层：配置文件默认内容、路径拼接、URL 校验/归一化、规范配置文本
 │   ├── search.tess              # 纯逻辑层：URL 构造、关键词校验、输出格式化、用法说明
-│   └── push.tess                # 纯逻辑层：tess.toml 产物定位、.tlb 文件名解析、分片校验、上传请求构造与输出格式化
+│   ├── push.tess                # 纯逻辑层：tess.toml 产物定位、.tlb 文件名解析、分片校验、上传请求构造与输出格式化
+│   └── install.tess             # 纯逻辑层：全局插件路径与相对路径、下载 URL、无损 Base64 解码、tess.toml 插件设置更新与输出格式化
 ├── tests/
 │   ├── search_logic_test.tess   # 查询逻辑层单元测试（tessc test）
 │   ├── config_logic_test.tess   # 配置逻辑层单元测试（tessc test）
-│   └── push_logic_test.tess     # 发布逻辑层单元测试（tessc test）
+│   ├── push_logic_test.tess     # 发布逻辑层单元测试（tessc test）
+│   └── install_logic_test.tess  # 安装逻辑层单元测试（tessc test）
 ├── libs/                        # 预构建 .tlb 依赖（tess.http / tess.json / tess.thread / tess.zip）
 ├── doc/
 │   ├── tailor服务API.md         # Tailor Server HTTP API 对接文档
@@ -76,7 +83,8 @@ tailor/
 
 ### 已知限制
 
-- 仅实现 `search`、`service get`、`service set` 与 `push` 子命令；服务地址通过 `~/.tailor/setting.json` 配置或 `service set` 修改，除 `push` 的可选 `--token <token>` 外不提供 `--server` / `--json` / `--help` 选项。
+- 仅实现 `search`、`service get`、`service set`、`push` 与 `install` 子命令；服务地址通过 `~/.tailor/setting.json` 配置或 `service set` 修改，除 `push` 的可选 `--token <token>` 外不提供 `--server` / `--json` / `--help` 选项。
 - `push` 仅读取当前目录的 `tess.toml` 与其中声明的 `dist/` 下 `.tlb` 产物；HTTPS 请求依赖 OpenSSL 3 运行时 DLL 与 CA 证书库（`build.ps1` 构建时自动复制到输出目录；手工构建或移动可执行文件后需自行保证 DLL 位于 exe 同目录或 PATH，并提供 CA 证书或 `SSL_CERT_FILE`）。
+- `install` 写入 `tess.toml` 的全局插件目录约定（`[package].plugins_dir = "~/.tailor/plugins/"` 与 `[plugins.<alias>].tlb = "<package>/<version>/<package>.<version>.tlb"`）需后续 `tessc` 适配；当前 `tessc 0.6.21` 会忽略 `[package].plugins_dir`，且要求 `tlb` 为相对清单目录、不含 `..` 的现有 `.tlb` 文件，不会按 `plugins_dir` 解析或展开 `~`。
 - Windows 下主目录取 `USERPROFILE`，POSIX 下取 `HOME`；两者均未设置时 CLI 返回错误。
 - Windows 下 `std::cli::args()` 按系统 ANSI 代码页返回命令行参数，非 ASCII（如中文）关键词可能无法按 UTF-8 与服务端包名/描述正确匹配；ASCII 关键词不受影响。

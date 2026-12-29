@@ -1,0 +1,199 @@
+import "../src/install.tess" as install;
+
+fn expect_update(text: String, package: String, version: String) -> install::ManifestUpdate {
+    match (install::plan_manifest_update(&text, &package, &version)) {
+        case ok(v) => {
+            return v;
+        }
+        case err(e) => {
+            panic(format("unexpected manifest update error: {}", e.message));
+            return install::ManifestUpdate {
+                content: "",
+                changed: false,
+                plugins_dir_added: false,
+                plugin_added: false
+            };
+        }
+    }
+}
+
+fn expect_update_err(text: String, package: String, version: String) -> String {
+    match (install::plan_manifest_update(&text, &package, &version)) {
+        case ok(_) => {
+            panic("expected manifest update error");
+            return "";
+        }
+        case err(e) => {
+            return e.message;
+        }
+    }
+}
+
+fn expect_decode(text: String) -> [UInt8] {
+    match (install::decode_base64(&text)) {
+        case ok(v) => {
+            return v;
+        }
+        case err(e) => {
+            panic(format("unexpected decode error: {}", e.message));
+            let empty: [UInt8] = [];
+            return empty;
+        }
+    }
+}
+
+fn expect_decode_err(text: String) -> String {
+    match (install::decode_base64(&text)) {
+        case ok(_) => {
+            panic("expected decode error");
+            return "";
+        }
+        case err(e) => {
+            return e.message;
+        }
+    }
+}
+
+test "plugin paths" {
+    let home = "C:/Users/tester";
+    let root = install::plugins_root_dir(&home);
+    let expected_root = "C:/Users/tester/.tailor/plugins";
+    assert(root == expected_root, "plugins root dir mismatch");
+    let package = "tess.http";
+    let package_dir = install::plugin_package_dir(&home, &package);
+    let expected_package_dir = "C:/Users/tester/.tailor/plugins/tess.http";
+    assert(package_dir == expected_package_dir, "package dir mismatch");
+    let version = "0.2.0";
+    let dir = install::plugin_dir(&home, &package, &version);
+    let expected_dir = "C:/Users/tester/.tailor/plugins/tess.http/0.2.0";
+    assert(dir == expected_dir, "version dir mismatch");
+    let file = install::plugin_file_path(&home, &package, &version);
+    let expected_file = "C:/Users/tester/.tailor/plugins/tess.http/0.2.0/tess.http.0.2.0.tlb";
+    assert(file == expected_file, "plugin file path mismatch");
+    let relative = install::plugin_relative_path(&package, &version);
+    let expected_relative = "tess.http/0.2.0/tess.http.0.2.0.tlb";
+    assert(relative == expected_relative, "plugin relative path mismatch");
+}
+
+test "plugin alias" {
+    let dotted = "tess.http";
+    assert(install::plugin_alias(&dotted) == "tess_http", "dotted alias mismatch");
+    let dashed = "tess-demo";
+    assert(install::plugin_alias(&dashed) == "tess_demo", "dashed alias mismatch");
+    let plain = "plain";
+    assert(install::plugin_alias(&plain) == "plain", "plain alias mismatch");
+}
+
+test "download url" {
+    let server = "https://tailor.tessc.org";
+    let package = "tess.thread";
+    let encoded_version = "0.1.0";
+    let url = install::build_download_url(&server, &package, &encoded_version, 0, 12288);
+    let expected = "https://tailor.tessc.org/api/v1/packages/tess.thread/versions/0.1.0/download?encoding=base64&offset=0&limit=12288";
+    assert(url == expected, "download url mismatch");
+    let second = install::build_download_url(&server, &package, &encoded_version, 12288, 12288);
+    let expected_second = "https://tailor.tessc.org/api/v1/packages/tess.thread/versions/0.1.0/download?encoding=base64&offset=12288&limit=12288";
+    assert(second == expected_second, "second page url mismatch");
+    let limit = install::page_limit();
+    assert(limit == 12288, "page limit mismatch");
+}
+
+test "decode base64 bytes" {
+    let empty = expect_decode("");
+    assert(empty.len() == 0, "empty decode length mismatch");
+    let one = expect_decode("QQ==");
+    assert(one.len() == 1, "one byte decode length mismatch");
+    assert((one[0] as Int) == 65, "one byte value mismatch");
+    let three = expect_decode("QUJD");
+    assert(three.len() == 3, "three byte decode length mismatch");
+    assert((three[0] as Int) == 65 && (three[1] as Int) == 66 && (three[2] as Int) == 67, "three byte values mismatch");
+    let binary = expect_decode("AAEC/w==");
+    assert(binary.len() == 4, "binary decode length mismatch");
+    assert((binary[0] as Int) == 0 && (binary[1] as Int) == 1, "binary first bytes mismatch");
+    assert((binary[2] as Int) == 2 && (binary[3] as Int) == 255, "binary last bytes mismatch");
+    let spaced = expect_decode("QUJD\nREVG");
+    assert(spaced.len() == 6, "whitespace decode length mismatch");
+    assert((spaced[3] as Int) == 68, "whitespace decode value mismatch");
+}
+
+test "decode base64 invalid" {
+    let bad_char = expect_decode_err("abc!");
+    assert(bad_char.len() > 0, "invalid char should fail");
+    let bad_length = expect_decode_err("abc");
+    assert(bad_length.len() > 0, "invalid length should fail");
+    let bad_padding = expect_decode_err("A===");
+    assert(bad_padding.len() > 0, "invalid padding should fail");
+    let mid_padding = expect_decode_err("QQ==QUJD");
+    assert(mid_padding.len() > 0, "mid padding should fail");
+}
+
+test "manifest update adds dir and plugin" {
+    let manifest = "[package]\nname = \"tailor\"\nversion = \"0.1.0\"\n\n[build]\nplugin-mode = \"static\"\n\n[plugins.tess_json]\ntlb = \"libs/tess.json.0.1.1.tlb\"\n";
+    let package = "tess.http";
+    let version = "0.2.0";
+    let update = expect_update(manifest, package, version);
+    assert(update.changed, "expected manifest change");
+    assert(update.plugins_dir_added, "expected plugins_dir added");
+    assert(update.plugin_added, "expected plugin added");
+    let expected = "[package]\nplugins_dir = \"~/.tailor/plugins/\"\nname = \"tailor\"\nversion = \"0.1.0\"\n\n[build]\nplugin-mode = \"static\"\n\n[plugins.tess_json]\ntlb = \"libs/tess.json.0.1.1.tlb\"\n\n[plugins.tess_http]\ntlb = \"tess.http/0.2.0/tess.http.0.2.0.tlb\"\n";
+    assert(update.content == expected, "manifest update content mismatch");
+}
+
+test "manifest update ignores existing alias" {
+    let manifest = "[package]\nname = \"tailor\"\nversion = \"0.1.0\"\n\n[plugins.tess_http]\ntlb = \"libs/tess.http.0.2.0.tlb\"\n";
+    let package = "tess.http";
+    let version = "0.2.0";
+    let update = expect_update(manifest, package, version);
+    assert(update.changed, "expected plugins_dir change");
+    assert(update.plugins_dir_added, "expected plugins_dir added");
+    assert(!update.plugin_added, "existing alias should not add plugin");
+    let expected = "[package]\nplugins_dir = \"~/.tailor/plugins/\"\nname = \"tailor\"\nversion = \"0.1.0\"\n\n[plugins.tess_http]\ntlb = \"libs/tess.http.0.2.0.tlb\"\n";
+    assert(update.content == expected, "manifest should keep existing plugin entry");
+}
+
+test "manifest update ignores existing tlb path under other alias" {
+    let manifest = "[package]\nplugins_dir = \"~/.tailor/plugins/\"\nname = \"tailor\"\nversion = \"0.1.0\"\n\n[plugins.custom_alias]\ntlb = \"tess.http/0.2.0/tess.http.0.2.0.tlb\"\n";
+    let package = "tess.http";
+    let version = "0.2.0";
+    let update = expect_update(manifest, package, version);
+    assert(!update.changed, "existing tlb path should not change manifest");
+    assert(!update.plugins_dir_added, "existing plugins_dir should be kept");
+    assert(!update.plugin_added, "existing tlb path should not add plugin");
+    assert(update.content == manifest, "unchanged manifest content mismatch");
+}
+
+test "manifest update ignores both existing" {
+    let manifest = "[package]\nplugins_dir = \"~/.tailor/plugins/\"\nname = \"tailor\"\nversion = \"0.1.0\"\n\n[plugins.tess_http]\ntlb = \"tess.http/0.2.0/tess.http.0.2.0.tlb\"\n";
+    let package = "tess.http";
+    let version = "0.2.0";
+    let update = expect_update(manifest, package, version);
+    assert(!update.changed, "fully existing manifest should not change");
+    assert(!update.plugins_dir_added && !update.plugin_added, "no additions expected");
+    assert(update.content == manifest, "unchanged manifest should equal original");
+}
+
+test "manifest update complements only plugins_dir" {
+    let manifest = "[package]\nname = \"tailor\"\nversion = \"0.1.0\"\n\n[plugins.tess_http]\ntlb = \"tess.http/0.2.0/tess.http.0.2.0.tlb\"\n";
+    let package = "tess.http";
+    let version = "0.2.0";
+    let update = expect_update(manifest, package, version);
+    assert(update.changed, "expected plugins_dir change");
+    assert(update.plugins_dir_added, "expected plugins_dir added");
+    assert(!update.plugin_added, "plugin entry already exists");
+}
+
+test "manifest update errors without package section" {
+    let manifest = "[build]\nplugin-mode = \"static\"\n";
+    let package = "tess.http";
+    let version = "0.2.0";
+    let message = expect_update_err(manifest, package, version);
+    assert(message.len() > 0, "missing package section should produce error message");
+}
+
+test "format install result" {
+    let package = "tess.thread";
+    let version = "0.1.0";
+    let actual = install::format_install_result(&package, &version);
+    let expected = "installed tess.thread@0.1.0";
+    assert(actual == expected, "install result mismatch");
+}
