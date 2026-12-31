@@ -157,6 +157,46 @@ test "build args and command" {
     assert(command == expected_command, "command mismatch");
 }
 
+test "linux target table overrides plugin mode" {
+    let manifest = "[package]\nname = \"tailor\"\nversion = \"0.1.0\"\n\n[build]\nplugin-mode = \"static\"\n\n[build.x86_64-unknown-linux-gnu]\nplugin-mode = \"dynamic\"\n";
+    let plan = expect_plan(manifest, false);
+    let expected_mode = "dynamic";
+    assert(plan.plugin_mode == expected_mode, "linux target mode override mismatch");
+    assert(plan.pass_plugin_mode, "linux target mode should be passed");
+}
+
+test "windows target table overrides plugin mode" {
+    let manifest = "[package]\nname = \"tailor\"\nversion = \"0.1.0\"\n\n[build]\nplugin-mode = \"static\"\n\n[build.x86_64-pc-windows-msvc]\nplugin-mode = \"dynamic\"\n";
+    let plan = expect_plan(manifest, true);
+    let expected_mode = "dynamic";
+    assert(plan.plugin_mode == expected_mode, "windows target mode override mismatch");
+    let linux_plan = expect_plan(manifest, false);
+    let expected_base = "static";
+    assert(linux_plan.plugin_mode == expected_base, "linux host should ignore windows target table");
+}
+
+test "target table without plugin mode falls back to base" {
+    let manifest = "[package]\nname = \"tailor\"\nversion = \"0.1.0\"\n\n[build]\nplugin-mode = \"static\"\n\n[build.x86_64-unknown-linux-gnu]\nignore-os = true\n";
+    let plan = expect_plan(manifest, false);
+    let expected_mode = "static";
+    assert(plan.plugin_mode == expected_mode, "target table fallback mismatch");
+}
+
+test "target table plugin mode works without base build" {
+    let manifest = "[package]\nname = \"tailor\"\nversion = \"0.1.0\"\n\n[build.x86_64-unknown-linux-gnu]\nplugin-mode = \"static\"\n\n[plugins.tess_json]\ntlb = \"libs/tess.json.0.1.1.tlb\"\n";
+    let plan = expect_plan(manifest, false);
+    let expected_mode = "static";
+    assert(plan.plugin_mode == expected_mode, "target-only mode mismatch");
+    assert(plan.pass_plugin_mode, "target-only mode should be passed");
+}
+
+test "invalid target table plugin mode fails" {
+    let manifest = "[package]\nname = \"tailor\"\nversion = \"0.1.0\"\n\n[build]\nplugin-mode = \"static\"\n\n[build.x86_64-unknown-linux-gnu]\nplugin-mode = \"hybrid\"\n";
+    let message = expect_plan_err(manifest, false);
+    let expected = "invalid plugin-mode in tess.toml: hybrid";
+    assert(message == expected, "invalid target mode message mismatch");
+}
+
 test "manifest path" {
     let actual = build::manifest_path();
     let expected = "tess.toml";

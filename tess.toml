@@ -5,8 +5,13 @@ version = "0.1.2"
 
 [build]
 plugin-mode = "static"
-ignore-os = true
+
+[build.x86_64-pc-windows-msvc]
 copy = [{ from = "runtime/openssl/win-x64/libssl-3-x64.dll", to = "libssl-3-x64.dll" }, { from = "runtime/openssl/win-x64/libcrypto-3-x64.dll", to = "libcrypto-3-x64.dll" }, { from = "runtime/openssl/win-x64/cert.pem", to = "cert.pem" }]
+
+[build.x86_64-unknown-linux-gnu]
+ignore-os = true
+copy = [{ from = "runtime/openssl/win-x64/cert.pem", to = "cert.pem" }]
 
 [plugins.tess_http]
 tlb = "tess.http/0.2.1/tess.http.0.2.1.tlb"
