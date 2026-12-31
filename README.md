@@ -54,6 +54,7 @@ tessc test --format=json tests/install_logic_test.tess
 tessc test --format=json tests/version_logic_test.tess
 tessc build --plugin-mode=static -o dist/tailor.exe src/main.tess
 powershell -File build.ps1 [-OutputDir <dir>] [-Platform win|posix]   # 等价构建脚本（检查 tessc 后调用 tessc build，运行时文件由 tess.toml [build] copy 复制）
+./build.sh [-o|--output-dir <dir>] [-p|--platform win|posix]          # 等价 POSIX bash 构建脚本（默认平台按 OS 环境变量判定，POSIX 为 posix）
 dist/tailor.exe search thread
 dist/tailor.exe service get
 dist/tailor.exe service set http://127.0.0.1:8080
@@ -65,7 +66,7 @@ dist/tailor.exe build
 dist/tailor.exe version
 ```
 
-`tess.http.0.2.1` 支持 `http://` 与 `https://`（HTTPS 由 OpenSSL 3 实现，严格校验证书链与主机名）。Windows 下运行时需要 `libssl-3-x64.dll`、`libcrypto-3-x64.dll`（位于 `tailor.exe` 同目录或 PATH）及 CA 证书库（`SSL_CERT_FILE` 指定，或与 DLL 同目录的 `cert.pem` 等）。上述运行时文件随仓库放在 `runtime/openssl/win-x64/`，由 `tess.toml` 的 `[build] copy` 在 `tessc build` 成功编译后自动复制到可执行文件所在目录（`build.ps1` 与 `tailor build` 均复用该机制，脚本本身不复制文件）；源文件缺失时 `tessc` 报 `E9007`（退出码 2）且不产出构建产物。
+`tess.http.0.2.1` 支持 `http://` 与 `https://`（HTTPS 由 OpenSSL 3 实现，严格校验证书链与主机名）。Windows 下运行时需要 `libssl-3-x64.dll`、`libcrypto-3-x64.dll`（位于 `tailor.exe` 同目录或 PATH）及 CA 证书库（`SSL_CERT_FILE` 指定，或与 DLL 同目录的 `cert.pem` 等）。上述运行时文件随仓库放在 `runtime/openssl/win-x64/`，由 `tess.toml` 的 `[build] copy` 在 `tessc build` 成功编译后自动复制到可执行文件所在目录（`build.ps1`、`build.sh` 与 `tailor build` 均复用该机制，脚本本身不复制文件）；源文件缺失时 `tessc` 报 `E9007`（退出码 2）且不产出构建产物。
 
 退出码：`0` 成功；`1` 编译/测试失败或命令执行失败；`2` 参数/IO/工具链错误。
 
@@ -76,6 +77,7 @@ tailor/
 ├── VERSION                      # 版本号（0.1.0，与 tess.toml [package].version 一致）
 ├── tess.toml                    # 根工程清单（Tess 应用 + 全局插件依赖 + [build] copy 运行时文件清单）
 ├── build.ps1                    # 极简构建脚本：检查 tessc 后调用 tessc build 产出 dist/tailor.exe（不复制文件，复制由 tess.toml [build] copy 在编译阶段完成）
+├── build.sh                     # build.ps1 的 POSIX bash 等价构建脚本（-o/--output-dir、-p/--platform win|posix）
 ├── src/
 │   ├── main.tess                # CLI 入口：配置初始化、参数解析、service get/set、token get/set、search、push 上传流程、install 下载与清单更新、build 调用 tessc、version、HTTP 请求、JSON 解析
 │   ├── config.tess              # 纯逻辑层：配置文件默认内容、路径拼接、URL/令牌校验与归一化、规范配置文本
