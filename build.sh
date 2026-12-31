@@ -2,7 +2,7 @@
 # Tailor CLI executable build script (tessc 0.6.23+)
 #
 # Usage (bash on POSIX, or Git Bash / MSYS2 on Windows):
-#   ./build.sh [-o|--output-dir dist] [-p|--platform win|posix]
+#   ./build.sh [-o|--output-dir dist/linux64] [-p|--platform win|posix]
 #
 # Compiles src/main.tess in static plugin mode using the root tess.toml manifest.
 # Runtime files (OpenSSL 3 DLLs and CA certificate bundle) are declared in
@@ -32,7 +32,7 @@ if [ "${OS:-}" = "Windows_NT" ]; then
 else
     platform="posix"
 fi
-output_dir="dist"
+output_dir="dist/linux64"
 
 while [ $# -gt 0 ]; do
     case "$1" in

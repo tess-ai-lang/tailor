@@ -54,7 +54,7 @@ tessc test --format=json tests/install_logic_test.tess
 tessc test --format=json tests/version_logic_test.tess
 tessc build --plugin-mode=static -o dist/tailor.exe src/main.tess
 powershell -File build.ps1 [-OutputDir <dir>] [-Platform win|posix]   # 等价构建脚本（检查 tessc 后调用 tessc build，运行时文件由 tess.toml [build] copy 复制）
-./build.sh [-o|--output-dir <dir>] [-p|--platform win|posix]          # 等价 POSIX bash 构建脚本（默认平台按 OS 环境变量判定，POSIX 为 posix）
+./build.sh [-o|--output-dir <dir>] [-p|--platform win|posix]          # 等价 POSIX bash 构建脚本（默认输出目录 dist/linux64；默认平台按 OS 环境变量判定，POSIX 为 posix）
 dist/tailor.exe search thread
 dist/tailor.exe service get
 dist/tailor.exe service set http://127.0.0.1:8080
@@ -77,7 +77,7 @@ tailor/
 ├── VERSION                      # 版本号（0.1.0，与 tess.toml [package].version 一致）
 ├── tess.toml                    # 根工程清单（Tess 应用 + 全局插件依赖 + [build] copy 运行时文件清单）
 ├── build.ps1                    # 极简构建脚本：检查 tessc 后调用 tessc build 产出 dist/tailor.exe（不复制文件，复制由 tess.toml [build] copy 在编译阶段完成）
-├── build.sh                     # build.ps1 的 POSIX bash 等价构建脚本（-o/--output-dir、-p/--platform win|posix）
+├── build.sh                     # build.ps1 的 POSIX bash 等价构建脚本（默认输出到 dist/linux64；-o/--output-dir、-p/--platform win|posix）
 ├── src/
 │   ├── main.tess                # CLI 入口：配置初始化、参数解析、service get/set、token get/set、search、push 上传流程、install 下载与清单更新、build 调用 tessc、version、HTTP 请求、JSON 解析
 │   ├── config.tess              # 纯逻辑层：配置文件默认内容、路径拼接、URL/令牌校验与归一化、规范配置文本
